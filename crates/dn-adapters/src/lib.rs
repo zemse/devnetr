@@ -61,6 +61,16 @@ pub trait ClAdapter: Send + Sync {
 
     fn build_command(&self) -> (&'static str, Vec<String>);
 
+    /// Where the separate validator binary lands, given the beacon binary.
+    ///
+    /// Only prysm has one; every other client's validator is a subcommand of
+    /// the beacon binary. Derived from the beacon path rather than the source
+    /// tree, so it works for an already-built checkout too, where the tree is
+    /// no longer in hand.
+    fn validator_binary_beside(&self, _beacon: &Path) -> Option<PathBuf> {
+        None
+    }
+
     /// Argv for the beacon node.
     fn beacon_argv(&self, ctx: &ClContext) -> Vec<String>;
 

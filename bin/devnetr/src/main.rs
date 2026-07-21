@@ -107,7 +107,6 @@ fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::
     let pairs = resolve(specs, rebuild)?;
     let base = ChainConfig::default();
 
-    eprintln!("building clients");
     let (mut devnet, binaries, planned) = up::create(name, &pairs, &base, false)?;
 
     eprintln!(

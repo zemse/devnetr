@@ -48,23 +48,46 @@ pub fn build_all(pairs: &[ResolvedPair], quiet: bool) -> anyhow::Result<HashMap<
 
     let mut built = HashMap::new();
     for (name, exe) in wanted {
-        if let Some(path) =
+        let Some(path) =
             dn_daemon::build::ensure(exe, quiet).map_err(|e| anyhow::anyhow!("{name}: {e}"))?
-        {
-            built.insert(name, path);
+        else {
+            continue;
+        };
+
+        // prysm's validator is a separate binary. The supervisor looks it up as
+        // `<client>-validator`, and without this it silently falls back to the
+        // beacon binary, which then rejects the validator's arguments.
+        if let Ok(client) = name.parse::<dn_core::ClClient>() {
+            if let Some(vc) = dn_adapters::cl_adapter(client).validator_binary_beside(&path) {
+                if !vc.is_file() {
+                    anyhow::bail!(
+                        "{name} built, but its validator binary is missing at {}",
+                        vc.display()
+                    );
+                }
+                built.insert(format!("{name}-validator"), vc);
+            }
         }
+        built.insert(name, path);
     }
     Ok(built)
 }
 
-/// Anything in the plan that has to run in a container.
+/// Anything in the plan devnetr cannot start.
 ///
-/// Container support is not implemented, so this is reported up front rather
-/// than failing halfway through a start.
-pub fn unsupported_container_nodes(nodes: &[PlannedNode]) -> Vec<String> {
+/// Two cases, and the second is the one that used to slip through. An explicit
+/// image needs a container runtime, which is not implemented. But a client that
+/// is only supported as a container also has a source tree in the workspace, so
+/// it resolves to a perfectly ordinary host build and nothing stopped devnetr
+/// from spending several minutes in Gradle before discovering it has no JVM.
+pub fn unsupported_nodes(nodes: &[PlannedNode]) -> Vec<String> {
     nodes
         .iter()
-        .filter(|n| n.ctx.needs_routable_address())
+        .filter(|n| {
+            n.ctx.needs_routable_address()
+                || n.ctx.cl.client.default_runtime() == dn_core::Runtime::Docker
+                || n.ctx.el.client.default_runtime() == dn_core::Runtime::Docker
+        })
         .map(|n| n.ctx.node_id.clone())
         .collect()
 }
@@ -109,22 +132,27 @@ pub fn create(
         );
     }
 
-    // Build before genesis: a cold build can take many minutes, and genesis
-    // fixes the chain's start time.
-    let binaries = build_all(pairs, quiet)?;
-
     // Plan against a placeholder so the node ids exist, since the validator
     // split is keyed by node id and genesis needs it.
     let placeholder = artifacts_in(&dir, base.chain_id);
     let planned = plan::plan(name, pairs, base, placeholder, &[])?;
 
-    let blocked = unsupported_container_nodes(&planned);
+    // Before the build, not after: a client devnetr cannot start is not worth
+    // compiling first.
+    let blocked = unsupported_nodes(&planned);
     if !blocked.is_empty() {
         anyhow::bail!(
             "these nodes need a container runtime, which devnetr cannot start yet: {}",
             blocked.join(", ")
         );
     }
+
+    // Build before genesis: a cold build can take many minutes, and genesis
+    // fixes the chain's start time.
+    if !quiet {
+        eprintln!("building clients");
+    }
+    let binaries = build_all(pairs, quiet)?;
 
     let split = validator_split(&planned, base.validator_count);
     let mut chain = dn_genesis::resolve_chain(base, &split);
@@ -327,10 +355,22 @@ mod tests {
         assert!(validator_split(&nodes, 64).is_empty());
     }
 
+    /// A client that only ships as a container still has a source tree in the
+    /// workspace, so it resolves to an ordinary host build. Nothing else would
+    /// stop devnetr spending minutes in a Gradle or dotnet build for a client
+    /// it cannot start.
+    #[test]
+    fn container_only_clients_are_rejected_even_when_checked_out() {
+        for spec in ["teku:geth", "lighthouse:nethermind", "lighthouse:besu"] {
+            let nodes = planned(&[spec]);
+            assert_eq!(unsupported_nodes(&nodes).len(), 1, "{spec} was not rejected");
+        }
+    }
+
     #[test]
     fn container_nodes_are_reported_before_anything_starts() {
         let nodes = planned(&["teku=docker://ethpandaops/teku:devnet-7:geth"]);
-        let blocked = unsupported_container_nodes(&nodes);
+        let blocked = unsupported_nodes(&nodes);
         assert_eq!(blocked.len(), 1, "{blocked:?}");
     }
 
@@ -341,7 +381,7 @@ mod tests {
         let nodes = planned(&["lighthouse:geth"]);
         // Without a workspace these resolve to images, which is exactly the
         // case the check is meant to catch.
-        assert_eq!(unsupported_container_nodes(&nodes).len(), 1);
+        assert_eq!(unsupported_nodes(&nodes).len(), 1);
     }
 
     #[test]

@@ -29,14 +29,21 @@ impl ClAdapter for PrysmAdapter {
         Some(dir.join("build/bin/validator"))
     }
 
+    fn validator_binary_beside(&self, beacon: &Path) -> Option<PathBuf> {
+        Some(beacon.with_file_name("validator"))
+    }
+
     fn build_command(&self) -> (&'static str, Vec<String>) {
+        // Two binaries, and a beacon node with no validator client is a devnet
+        // that never proposes, so they are built as one command that has to
+        // succeed as a whole.
         (
-            "go",
+            "sh",
             vec![
-                "build".into(),
-                "-o".into(),
-                "build/bin/beacon-chain".into(),
-                "./cmd/beacon-chain".into(),
+                "-c".into(),
+                "go build -o build/bin/beacon-chain ./cmd/beacon-chain && \
+                 go build -o build/bin/validator ./cmd/validator"
+                    .into(),
             ],
         )
     }
