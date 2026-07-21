@@ -46,6 +46,10 @@
       build identity warns. Caught a real stale daemon where both sides
       reported the same git sha.
 - [x] **The TUI against a live devnet**, which had only ever run in `--demo`.
+      Doing so found three things demo mode could never show: every node
+      reported zero validators, both history tables were always empty, and an
+      attached dashboard locked out every other command.
+- [x] **Slots and epochs tables**, with proposers attributed to nodes.
 
 ## Next
 
@@ -59,10 +63,6 @@
       fixes this going forward, but a `kill -9` of the daemon itself still
       leaves clients holding ports. Record pids per devnet and sweep at start.
 - [ ] `logs`, `restart`, and binary swap on a running node.
-- [ ] **`validators` is never populated on a node snapshot**, so the TUI shows
-      `0 / 64` on a devnet that is proposing perfectly well.
-- [ ] Populate `recent_slots` and `recent_epochs`; the TUI renders them but the
-      observer leaves them empty.
 - [ ] **The daemon forgets devnets when it exits.** State is in memory only, so
       a restart stops everything and the directories are left behind. Persist
       enough to re-adopt them.
@@ -73,8 +73,8 @@
   devp2p enode URLs want an IP. Mixed host/container devnets will not peer.
 - **`ProcessSnapshot` carries no exit code or log tail**, so a crashed process
   shows as `crashed` with a restart count and no reason.
-- **`SlotRow::proposer` is a node id, not a validator index**, so the slots
-  table cannot say which validator missed.
+- **`SlotRow::proposer` names the node, not the validator**, so the slots table
+  says which node missed but not which of its validators.
 - **`chainspec.json` EIP lists are a snapshot** of devnet-7's published file. A
   newly scheduled EIP has to be added by hand.
 - **Numeric image tags are ambiguous** with the `:<count>` suffix.
@@ -95,8 +95,9 @@
   `teku-keys` form, so teku probably does too, but teku cannot start yet.
 - **devnetr does not dedupe flags against its own.** Passing a flag in `[...]`
   that an adapter already sets appends a second copy.
-- **The daemon serialises every request.** Connections are handled one at a
-  time, which is right for a devnet runner but means a slow `Start` blocks an
-  `ls` behind it for the length of the startup.
+- **Slot history starts when the daemon first snapshots it**, so a devnet left
+  running with nothing attached has a gap until something asks.
+- **Participation is the proposal rate**, not attestation participation, which
+  needs aggregates devnetr does not fetch.
 - **A build mismatch warns on every command** until the daemon is restarted,
   and there is no way to silence it short of restarting.
