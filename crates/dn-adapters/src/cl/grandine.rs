@@ -25,6 +25,11 @@ impl ClAdapter for GrandineAdapter {
     }
 
     fn build_command(&self) -> (&'static str, Vec<String>) {
+        // Grandine's `bls` crate takes its backend from a feature and defines
+        // the same names once per backend, so enabling two is a compile error.
+        // A plain workspace build pulls in the zkVM crates, which select the
+        // other backend, so the excludes are not optional. This mirrors the
+        // project's own Makefile.
         (
             "cargo",
             vec![
@@ -32,6 +37,17 @@ impl ClAdapter for GrandineAdapter {
                 "--release".into(),
                 "--bin".into(),
                 "grandine".into(),
+                "--features".into(),
+                "default-networks".into(),
+                "--workspace".into(),
+                "--exclude".into(),
+                "zkvm_host".into(),
+                "--exclude".into(),
+                "zkvm_guest_risc0".into(),
+                "--exclude".into(),
+                "c_grandine".into(),
+                "--exclude".into(),
+                "csharp_grandine".into(),
             ],
         )
     }
