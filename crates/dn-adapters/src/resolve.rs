@@ -123,7 +123,18 @@ pub fn detect_cl_project(dir: &Path) -> Option<ClClient> {
 /// A tree that has already been built is used as-is; otherwise it is queued for
 /// a build. Callers that want a rebuild regardless can force it.
 fn executable_for_project(dir: &Path, artifact: PathBuf, force_build: bool) -> Executable {
-    if !force_build && artifact.is_file() {
+    executable_for_project_marked(dir, artifact.clone(), artifact, force_build)
+}
+
+/// As [`executable_for_project`], but with the "already built" test separated
+/// from the thing that gets run.
+fn executable_for_project_marked(
+    dir: &Path,
+    artifact: PathBuf,
+    marker: PathBuf,
+    force_build: bool,
+) -> Executable {
+    if !force_build && marker.is_file() {
         return Executable::Binary(artifact);
     }
     Executable::Build {
@@ -232,8 +243,13 @@ fn resolve_cl(
                         .join(", ")
                 )
             })?;
-            let artifact = cl_adapter(client).artifact_path(&dir);
-            (client, executable_for_project(&dir, artifact, force_build))
+            let adapter = cl_adapter(client);
+            let artifact = adapter.artifact_path(&dir);
+            let marker = adapter.build_marker_path(&dir);
+            (
+                client,
+                executable_for_project_marked(&dir, artifact, marker, force_build),
+            )
         }
         Source::Binary(path) => {
             let client: ClClient = side.token.parse().map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -250,8 +266,13 @@ fn resolve_cl(
                             dir.display()
                         );
                     }
-                    let artifact = cl_adapter(client).artifact_path(&dir);
-                    (client, executable_for_project(&dir, artifact, force_build))
+                    let adapter = cl_adapter(client);
+            let artifact = adapter.artifact_path(&dir);
+            let marker = adapter.build_marker_path(&dir);
+                    (
+                        client,
+                        executable_for_project_marked(&dir, artifact, marker, force_build),
+                    )
                 }
                 None => (
                     client,

@@ -28,8 +28,30 @@ impl ClAdapter for LodestarAdapter {
         Some(self.artifact_path(dir))
     }
 
+    /// The `lodestar` launcher is checked into the repository, so it exists in
+    /// a tree that has never been built. The compiled CLI does not.
+    fn build_marker_path(&self, dir: &Path) -> PathBuf {
+        dir.join("packages/cli/lib/index.js")
+    }
+
     fn build_command(&self) -> (&'static str, Vec<String>) {
-        ("yarn", vec!["install".into(), "--frozen-lockfile".into()])
+        // Two steps, and `install` alone leaves nothing runnable, so they are
+        // run as one shell command rather than silently building half of it.
+        // Prefer devnetr's pinned pnpm: lodestar's lockfile needs a pnpm major
+        // that an older one on `PATH` rejects outright.
+        let pinned = dn_core::paths::pnpm();
+        let pnpm = if pinned.is_file() || pinned.is_symlink() {
+            pinned.display().to_string()
+        } else {
+            "pnpm".to_string()
+        };
+        (
+            "sh",
+            vec![
+                "-c".into(),
+                format!("{pnpm} install --frozen-lockfile && {pnpm} build"),
+            ],
+        )
     }
 
     fn beacon_argv(&self, ctx: &ClContext) -> Vec<String> {

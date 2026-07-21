@@ -255,21 +255,68 @@ fn cmd_doctor(fix: bool) -> anyhow::Result<()> {
         };
         println!("{mark:<8} {:<32} {}", tool.binary(), tool.module());
     }
+    let pnpm_ok = pnpm_installed();
+    println!(
+        "{:<8} {:<32} {}",
+        if pnpm_ok { "ok " } else { "MISSING" },
+        "pnpm",
+        PNPM_SPEC
+    );
 
-    if missing.is_empty() {
-        println!("\ngenesis toolchain ready");
+    if missing.is_empty() && pnpm_ok {
+        println!("\ntoolchain ready");
         return Ok(());
     }
     if !fix {
         println!(
-            "\n{} tool(s) missing; run `devnetr doctor --fix` to `go install` them into {}",
-            missing.len(),
+            "\n{} tool(s) missing; run `devnetr doctor --fix` to install them into {}",
+            missing.len() + usize::from(!pnpm_ok),
             paths::tools_dir().display()
         );
         return Ok(());
     }
 
     let installed = dn_genesis::tools::install_missing()?;
-    println!("\ninstalled {} tool(s)", installed.len());
+    if !pnpm_ok {
+        install_pnpm()?;
+    }
+    println!(
+        "\ninstalled {} tool(s)",
+        installed.len() + usize::from(!pnpm_ok)
+    );
+    Ok(())
+}
+
+/// The pnpm major lodestar's lockfile requires.
+const PNPM_SPEC: &str = "pnpm@11";
+
+fn pnpm_installed() -> bool {
+    let path = paths::pnpm();
+    path.is_file() || path.is_symlink()
+}
+
+/// Install pnpm under `$DN_HOME/tools`, not globally.
+///
+/// lodestar pins a pnpm major, and an older pnpm rejects its lockfile rather
+/// than falling back, so devnetr needs a specific one. Upgrading the machine's
+/// pnpm to get it would change every other project on that machine.
+fn install_pnpm() -> anyhow::Result<()> {
+    let prefix = paths::tools_dir().join("node");
+    std::fs::create_dir_all(&prefix)?;
+    let status = std::process::Command::new("npm")
+        .args(["install", "--global", "--prefix"])
+        .arg(&prefix)
+        .arg(PNPM_SPEC)
+        .status()
+        .map_err(|e| anyhow::anyhow!("failed to run npm, which is needed for lodestar: {e}"))?;
+    if !status.success() {
+        anyhow::bail!("`npm install {PNPM_SPEC}` failed with {status}");
+    }
+    if !pnpm_installed() {
+        anyhow::bail!(
+            "npm reported success but {} is missing",
+            paths::pnpm().display()
+        );
+    }
     Ok(())
 }

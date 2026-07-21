@@ -20,6 +20,15 @@ pub fn tools_dir() -> PathBuf {
     home().join("tools")
 }
 
+/// The pnpm devnetr pins for the JavaScript clients.
+///
+/// Kept here rather than taken from `PATH`, because lodestar pins a pnpm major
+/// whose lockfile older pnpm refuses outright, and silently upgrading the
+/// machine's pnpm would change every other project on it.
+pub fn pnpm() -> PathBuf {
+    tools_dir().join("node/bin/pnpm")
+}
+
 /// Registered client binaries, keyed by detection cache key.
 pub fn bin_dir() -> PathBuf {
     home().join("bin")

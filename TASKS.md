@@ -19,15 +19,21 @@
 - [x] `dn-tui`: dora-style overview, node table and node detail.
 - [x] `devnetr` CLI: bare invocation builds, generates genesis, starts, watches.
 
+- [x] **First working devnet.** `devnetr lighthouse:geth` finalized epoch 4 at
+      slot 212, with the execution chain at block 212, so both layers advanced
+      in lockstep from genesis. This was the acceptance test.
+- [x] `cargo test -p dn-genesis -- --ignored` against the real Go tools.
+
 ## Next
 
-- [ ] **First working devnet.** `devnetr lighthouse:geth` reaching a finalized
-      epoch greater than 0. This is the acceptance test and has never run,
-      because the genesis toolchain is not installed and disk is tight.
-- [ ] Run `cargo test -p dn-genesis -- --ignored` once the Go tools are in;
-      the real shell-outs are currently only covered by stub binaries.
+- [ ] **Two nodes, two client pairs.** `devnetr lighthouse:reth lodestar:geth`.
+      Exercises bootnode discovery, which one node never touches, and is the
+      first run for reth and lodestar.
 - [ ] Docker runtime, which unblocks besu, teku, nethermind and both nimbus
       clients. Rejected up front today.
+- [ ] **Ports are fixed by node index, not by devnet**, so two devnets cannot
+      run at once: the second silently loses the race to bind. `check_alive`
+      now catches it, but the port layout should be per devnet.
 - [ ] Daemon socket, so `devnetr tui` can attach to an already-running devnet
       and the CLI can exit without killing the nodes.
 - [ ] `logs`, `stop`, `rm`, `restart`, and binary swap on a running node.
@@ -36,8 +42,6 @@
 
 ## Known gaps
 
-- **lodestar keystore passwords.** `--importKeystoresPassword` takes one file,
-  but `eth2-val-tools` randomises a password per keystore into `secrets/`.
 - **Container advertise address is `host.docker.internal`**, a hostname, and
   devp2p enode URLs want an IP. Mixed host/container devnets will not peer.
 - **`ProcessSnapshot` carries no exit code or log tail**, so a crashed process
@@ -49,11 +53,8 @@
 - **Numeric image tags are ambiguous** with the `:<count>` suffix.
 - Nim clients have no local build path; both nimbus repos were cloned without
   submodules since they are container-only for now.
-
-## Blocked on the machine
-
-- [ ] **Disk.** 58 GiB free on a 99%-full volume. A single `lighthouse:geth`
-      pair needs roughly 10 GB of build artifacts. Free space or point
-      `CARGO_TARGET_DIR` at another volume.
-- [ ] **Genesis toolchain not installed.** `devnetr doctor --fix` runs three
-      `go install`s; it needs an explicit go-ahead.
+- **reth is built without its `jit` feature.** The default set needs a system
+  LLVM matching revmc, which is not a reasonable thing to require. Anyone
+  benchmarking the JIT has to build reth by hand.
+- **lodestar needs node and a pinned pnpm**, which `doctor --fix` installs
+  under `$DN_HOME/tools/node` rather than touching the machine's pnpm.

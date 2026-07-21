@@ -49,6 +49,16 @@ pub trait ClAdapter: Send + Sync {
 
     fn artifact_path(&self, dir: &Path) -> PathBuf;
 
+    /// A file that exists only after a successful build.
+    ///
+    /// Usually the artifact itself. It differs when the thing that gets run is
+    /// checked into the repository, as lodestar's launcher script is: that file
+    /// is present in a freshly cloned tree and says nothing about whether the
+    /// client has been built.
+    fn build_marker_path(&self, dir: &Path) -> PathBuf {
+        self.artifact_path(dir)
+    }
+
     fn build_command(&self) -> (&'static str, Vec<String>);
 
     /// Argv for the beacon node.
