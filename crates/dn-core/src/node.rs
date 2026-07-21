@@ -1,0 +1,170 @@
+//! Everything an adapter needs to build a process's argv.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::ports::NodePorts;
+use crate::types::{ClClient, ElClient, Runtime};
+
+/// Paths to the shared, per-devnet artifacts every node reads.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DevnetArtifacts {
+    /// The devnet directory holding all of the below.
+    pub dir: PathBuf,
+    /// EL genesis in geth format.
+    pub el_genesis: PathBuf,
+    /// EL genesis in besu format, if written.
+    pub el_genesis_besu: Option<PathBuf>,
+    /// EL genesis in nethermind chainspec format, if written.
+    pub el_genesis_chainspec: Option<PathBuf>,
+    /// CL runtime config (`config.yaml`).
+    pub cl_config: PathBuf,
+    /// CL genesis state (`genesis.ssz`).
+    pub cl_genesis_ssz: PathBuf,
+    /// Shared JWT hex secret for the engine API.
+    pub jwt_secret: PathBuf,
+    /// Directory of generated validator keystores, partitioned per node.
+    pub validators_dir: PathBuf,
+    /// `deposit_contract_block.txt` value, needed by several CL clients.
+    pub deposit_contract_block: u64,
+    /// Chain id shared by both layers.
+    pub chain_id: u64,
+}
+
+/// Context for one node's execution client process.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ElContext {
+    pub client: ElClient,
+    pub runtime: Runtime,
+    /// e.g. `geth_lighthouse_0`.
+    pub node_id: String,
+    /// Per-node EL data directory.
+    pub data_dir: PathBuf,
+    pub artifacts: DevnetArtifacts,
+    pub ports: NodePorts,
+    /// Address to bind listeners to. `127.0.0.1` for an all-host devnet,
+    /// `0.0.0.0` once any node runs in a container.
+    pub bind_address: String,
+    /// Address other nodes should dial this node on.
+    pub advertise_address: String,
+    /// `enode://` URLs of the EL bootnodes. Empty for the first node.
+    pub bootnodes: Vec<String>,
+    /// Log verbosity 1..=5, mapped per client.
+    pub verbosity: u8,
+    /// Extra flags appended verbatim after the generated argv.
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+}
+
+impl ElContext {
+    /// The EL genesis file this client wants, falling back to geth format.
+    pub fn genesis_file(&self) -> &PathBuf {
+        match self.client {
+            ElClient::Besu => self
+                .artifacts
+                .el_genesis_besu
+                .as_ref()
+                .unwrap_or(&self.artifacts.el_genesis),
+            ElClient::Nethermind => self
+                .artifacts
+                .el_genesis_chainspec
+                .as_ref()
+                .unwrap_or(&self.artifacts.el_genesis),
+            _ => &self.artifacts.el_genesis,
+        }
+    }
+
+    /// The engine API endpoint the paired beacon node should dial.
+    pub fn engine_url(&self) -> String {
+        format!("http://{}:{}", self.advertise_address, self.ports.el_engine)
+    }
+}
+
+/// Context for one node's beacon node process.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClContext {
+    pub client: ClClient,
+    pub runtime: Runtime,
+    pub node_id: String,
+    pub data_dir: PathBuf,
+    pub artifacts: DevnetArtifacts,
+    pub ports: NodePorts,
+    pub bind_address: String,
+    pub advertise_address: String,
+    /// Engine API URL of this node's paired execution client.
+    pub engine_url: String,
+    /// ENRs or multiaddrs of the CL bootnodes. Empty for the first node.
+    pub bootnodes: Vec<String>,
+    pub verbosity: u8,
+    /// Whether this node runs validators. A follower node syncs only.
+    pub validators: bool,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+}
+
+/// Context for one node's validator client process, where the client ships a
+/// separate one.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VcContext {
+    pub client: ClClient,
+    pub runtime: Runtime,
+    pub node_id: String,
+    pub data_dir: PathBuf,
+    pub artifacts: DevnetArtifacts,
+    pub ports: NodePorts,
+    /// REST API of this node's beacon node.
+    pub beacon_url: String,
+    /// Keystore directory assigned to this node (`eth2-val-tools`' `keys/`).
+    pub keys_dir: PathBuf,
+    /// Directory of per-pubkey password files (`eth2-val-tools`' `secrets/`).
+    ///
+    /// Lighthouse and teku want this directory; prysm and lodestar want a
+    /// single password file instead, so both forms are carried.
+    pub secrets_dir: PathBuf,
+    /// Single password file protecting every keystore.
+    pub keys_password_file: PathBuf,
+    pub verbosity: u8,
+    #[serde(default)]
+    pub extra_args: Vec<String>,
+}
+
+/// A full node: an execution client, a beacon node, and optionally a validator
+/// client, all sharing a JWT secret and a port block.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NodeContext {
+    pub node_id: String,
+    pub index: u16,
+    pub el: ElContext,
+    pub cl: ClContext,
+    pub vc: Option<VcContext>,
+}
+
+impl NodeContext {
+    /// The beacon node REST endpoint, for status polling.
+    pub fn beacon_url(&self) -> String {
+        format!(
+            "http://{}:{}",
+            self.cl.advertise_address, self.cl.ports.cl_http
+        )
+    }
+
+    /// The EL JSON-RPC endpoint.
+    pub fn el_rpc_url(&self) -> String {
+        format!(
+            "http://{}:{}",
+            self.el.advertise_address, self.el.ports.el_rpc
+        )
+    }
+
+    /// True if any process in this node runs in a container, which forces the
+    /// whole devnet onto a routable bind address.
+    pub fn needs_routable_address(&self) -> bool {
+        self.el.runtime == Runtime::Docker
+            || self.cl.runtime == Runtime::Docker
+            || self
+                .vc
+                .as_ref()
+                .is_some_and(|v| v.runtime == Runtime::Docker)
+    }
+}

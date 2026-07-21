@@ -1,0 +1,18 @@
+[package]
+name = "dn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "dn"
+path = "src/main.rs"
+
+[dependencies]
+dn-core.workspace = true
+dn-adapters.workspace = true
+dn-genesis.workspace = true
+anyhow.workspace = true
+clap.workspace = true
