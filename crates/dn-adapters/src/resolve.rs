@@ -267,8 +267,8 @@ fn resolve_cl(
                         );
                     }
                     let adapter = cl_adapter(client);
-            let artifact = adapter.artifact_path(&dir);
-            let marker = adapter.build_marker_path(&dir);
+                    let artifact = adapter.artifact_path(&dir);
+                    let marker = adapter.build_marker_path(&dir);
                     (
                         client,
                         executable_for_project_marked(&dir, artifact, marker, force_build),

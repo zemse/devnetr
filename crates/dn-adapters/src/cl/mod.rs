@@ -211,7 +211,10 @@ mod tests {
             // and does nothing.
             let keys = argv.contains(&c.keys_dir.display().to_string());
             let derived = argv.contains(&c.mnemonic) && argv.contains("mnemonicIndexes");
-            assert!(keys || derived, "{client}: no keys and no mnemonic in {argv}");
+            assert!(
+                keys || derived,
+                "{client}: no keys and no mnemonic in {argv}"
+            );
         }
     }
 
