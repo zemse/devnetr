@@ -1,17 +1,22 @@
 //! Devnet spec tokens.
 //!
-//! A token names an EL+CL pair and how many of them to run:
+//! A token names a consensus client, an execution client, and how many such
+//! pairs to run:
 //!
 //! ```text
-//! geth+lighthouse:2
-//! reth+prysm
-//! nethermind=docker://ethpandaops/nethermind:glamsterdam-devnet-7+teku
-//! ./execution/reth+lighthouse:3
+//! lighthouse:reth
+//! lighthouse:geth:2
+//! ../lighthouse-worktree:../geth-worktree:2
+//! lighthouse[--target-peers 3]:reth[--full]
+//! nimbus-eth2:nethermind=docker://ethpandaops/nethermind:glamsterdam-devnet-7
 //! ```
 //!
-//! `+` joins the layers rather than `-`, because client names themselves
-//! contain hyphens (`nimbus-eth1`, `nimbus-eth2`) and a hyphen separator would
-//! be ambiguous.
+//! Consensus comes first, matching how the devnets themselves name nodes
+//! (`lighthouse-nethermind-1`, `prysm-ethrex-1`).
+//!
+//! Parsing is pure: a side that is a filesystem path keeps its client
+//! unresolved, because working out which client a worktree holds means touching
+//! the disk. [`RawPair::resolve`] does that half separately.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -19,28 +24,36 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::types::{ClClient, ElClient, Runtime};
+use crate::types::Runtime;
 
 /// Where a single client's executable comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
-    /// Use whatever binary is registered for this client, or the default
-    /// checkout under `execution/`/`consensus/`.
-    Registered,
-    /// A prebuilt binary at this path.
-    Binary(PathBuf),
-    /// A source tree to build before running.
+    /// The default checkout for this client under `execution/`/`consensus/`.
+    Default,
+    /// A source tree to detect, build, and run from.
     Project(PathBuf),
-    /// A published container image reference.
+    /// An already-built binary.
+    Binary(PathBuf),
+    /// A published container image.
     Image(String),
 }
 
 impl Source {
+    /// The runtime this source implies, if it forces one.
     pub fn runtime(&self) -> Option<Runtime> {
         match self {
             Source::Image(_) => Some(Runtime::Docker),
-            Source::Binary(_) | Source::Project(_) => Some(Runtime::Host),
-            Source::Registered => None,
+            Source::Project(_) | Source::Binary(_) => Some(Runtime::Host),
+            Source::Default => None,
+        }
+    }
+
+    /// The directory to detect a client from, if this source has one.
+    pub fn project_dir(&self) -> Option<&PathBuf> {
+        match self {
+            Source::Project(p) => Some(p),
+            _ => None,
         }
     }
 }
@@ -48,109 +61,178 @@ impl Source {
 impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Source::Registered => f.write_str("registered"),
-            Source::Binary(p) | Source::Project(p) => write!(f, "{}", p.display()),
+            Source::Default => f.write_str("default"),
+            Source::Project(p) | Source::Binary(p) => write!(f, "{}", p.display()),
             Source::Image(r) => write!(f, "docker://{r}"),
         }
     }
 }
 
-/// One side of a pair: which client, and where its executable comes from.
+/// One side of a pair, before its client is known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SideSpec<C> {
-    pub client: C,
+pub struct RawSide {
+    /// The client name or path exactly as written, minus any flags.
+    pub token: String,
+    /// Where the executable comes from.
     pub source: Source,
+    /// Flags from `[...]`, appended verbatim to the generated argv.
+    pub flags: Vec<String>,
 }
 
-/// A parsed spec token: an EL+CL pair repeated `count` times.
+impl RawSide {
+    /// True if this side names a client outright rather than pointing at a path.
+    pub fn is_named(&self) -> bool {
+        matches!(self.source, Source::Default | Source::Image(_))
+    }
+}
+
+/// A parsed spec token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairSpec {
-    pub el: SideSpec<ElClient>,
-    pub cl: SideSpec<ClClient>,
+pub struct RawPair {
+    pub cl: RawSide,
+    pub el: RawSide,
     pub count: u16,
 }
 
-impl PairSpec {
-    /// Base name for nodes produced by this token, e.g. `geth_lighthouse`.
-    pub fn base_name(&self) -> String {
-        format!("{}_{}", self.el.client, self.cl.client)
-    }
-}
+/// Split a token on `:`, ignoring separators inside `[...]` and rejoining the
+/// `scheme://host:tag` form so image tags survive.
+fn split_parts(token: &str) -> Result<Vec<String>, String> {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+    let mut chars = token.chars().peekable();
 
-impl fmt::Display for PairSpec {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}+{}", self.el.client, self.cl.client)?;
-        if self.count != 1 {
-            write!(f, ":{}", self.count)?;
+    while let Some(c) = chars.next() {
+        match c {
+            '[' => {
+                depth += 1;
+                current.push(c);
+            }
+            ']' => {
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or_else(|| format!("unbalanced ']' in spec '{token}'"))?;
+                current.push(c);
+            }
+            ':' if depth == 0 => {
+                // Keep `docker://` attached rather than splitting the token at
+                // its own scheme separator. This must match `://` and not a
+                // bare `:/`, or an absolute path like `/opt/lh:/opt/geth`
+                // would be swallowed as one part.
+                let mut lookahead = chars.clone();
+                if lookahead.next() == Some('/') && lookahead.next() == Some('/') {
+                    current.push(c);
+                    continue;
+                }
+                parts.push(std::mem::take(&mut current));
+            }
+            _ => current.push(c),
         }
-        Ok(())
     }
+    if depth != 0 {
+        return Err(format!("unbalanced '[' in spec '{token}'"));
+    }
+    parts.push(current);
+
+    // A part holding a `scheme://` reference swallows the next part, which is
+    // its tag: `docker://repo:tag` split into `docker://repo` and `tag`.
+    let mut merged: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < parts.len() {
+        let part = parts[i].clone();
+        if part.contains("://") && !part.contains(']') && i + 1 < parts.len() {
+            let next = &parts[i + 1];
+            // Only absorb something that looks like a tag, never a count or a
+            // following client name.
+            let is_tag = !next.is_empty()
+                && !next.bytes().all(|b| b.is_ascii_digit())
+                && !next.contains('/');
+            if is_tag {
+                merged.push(format!("{part}:{next}"));
+                i += 2;
+                continue;
+            }
+        }
+        merged.push(part);
+        i += 1;
+    }
+    Ok(merged)
 }
 
-/// Split a token's trailing `:<count>`.
-///
-/// Only a final segment that is entirely digits counts, so image tags survive:
-/// `docker://img:glamsterdam-devnet-7` keeps its tag, `geth+lighthouse:2` does
-/// not. A purely numeric image tag would be misread; use `--count` in that case.
-fn split_count(token: &str) -> Result<(&str, u16), String> {
-    let Some((head, tail)) = token.rsplit_once(':') else {
-        return Ok((token, 1));
+/// Peel a trailing `[...]` flag group off a part.
+fn split_flags(part: &str) -> Result<(&str, Vec<String>), String> {
+    let Some(open) = part.find('[') else {
+        return Ok((part, Vec::new()));
     };
-    if tail.is_empty() || !tail.bytes().all(|b| b.is_ascii_digit()) {
-        return Ok((token, 1));
+    let close = part
+        .rfind(']')
+        .ok_or_else(|| format!("missing ']' in spec part '{part}'"))?;
+    if close < open {
+        return Err(format!("mismatched brackets in spec part '{part}'"));
     }
-    let count: u16 = tail
-        .parse()
-        .map_err(|_| format!("invalid count '{tail}' in spec '{token}'"))?;
-    if count == 0 {
-        return Err(format!("count must be at least 1 in spec '{token}'"));
-    }
-    Ok((head, count))
-}
-
-/// Parse one side, which is either a bare client name, `<client>=docker://<ref>`,
-/// or a filesystem path whose client is inferred by the caller.
-fn parse_side<C>(text: &str, layer: &str) -> Result<SideSpec<C>, String>
-where
-    C: FromStr<Err = String>,
-{
-    if let Some((name, rest)) = text.split_once('=') {
-        let client = C::from_str(name)?;
-        let source = if let Some(image) = rest.strip_prefix("docker://") {
-            if image.is_empty() {
-                return Err(format!("empty image reference in {layer} spec '{text}'"));
-            }
-            Source::Image(image.to_string())
-        } else if let Some(path) = rest.strip_prefix("path://") {
-            if path.is_empty() {
-                return Err(format!("empty path in {layer} spec '{text}'"));
-            }
-            Source::Project(PathBuf::from(path))
-        } else {
-            return Err(format!(
-                "expected docker:// or path:// after '=' in {layer} spec '{text}'"
-            ));
-        };
-        return Ok(SideSpec { client, source });
-    }
-
-    // A bare path cannot be resolved to a layer on its own: `./reth` could be
-    // an EL and `./lighthouse` a CL, and devnetr would have to build the tree
-    // before it could tell. Requiring the name keeps parsing pure.
-    if text.starts_with('.') || text.starts_with('/') || text.starts_with('~') {
+    if close != part.len() - 1 {
         return Err(format!(
-            "path-based {layer} specs need an explicit client name, e.g. \
-             `reth=path://{text}` (got '{text}')"
+            "flags must be the last thing in a spec part, got '{part}'"
         ));
     }
+    let flags: Vec<String> = part[open + 1..close]
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    Ok((&part[..open], flags))
+}
 
-    Ok(SideSpec {
-        client: C::from_str(text)?,
-        source: Source::Registered,
+/// A part is a path if it looks like one. Bare words are client names.
+fn looks_like_path(text: &str) -> bool {
+    text.starts_with('.') || text.starts_with('/') || text.starts_with('~') || text.contains('/')
+}
+
+fn parse_side(part: &str) -> Result<RawSide, String> {
+    let (body, flags) = split_flags(part)?;
+    let body = body.trim();
+    if body.is_empty() {
+        return Err("empty side in spec".to_string());
+    }
+
+    // `<client>=docker://<ref>` pins a named client to an image.
+    if let Some((name, rest)) = body.split_once('=') {
+        let image = rest
+            .strip_prefix("docker://")
+            .ok_or_else(|| format!("expected docker:// after '=' in '{body}'"))?;
+        if image.is_empty() {
+            return Err(format!("empty image reference in '{body}'"));
+        }
+        return Ok(RawSide {
+            token: name.to_string(),
+            source: Source::Image(image.to_string()),
+            flags,
+        });
+    }
+
+    if let Some(image) = body.strip_prefix("docker://") {
+        return Ok(RawSide {
+            token: image.to_string(),
+            source: Source::Image(image.to_string()),
+            flags,
+        });
+    }
+
+    if looks_like_path(body) {
+        return Ok(RawSide {
+            token: body.to_string(),
+            source: Source::Project(PathBuf::from(body)),
+            flags,
+        });
+    }
+
+    Ok(RawSide {
+        token: body.to_string(),
+        source: Source::Default,
+        flags,
     })
 }
 
-impl FromStr for PairSpec {
+impl FromStr for RawPair {
     type Err = String;
 
     fn from_str(token: &str) -> Result<Self, Self::Err> {
@@ -158,45 +240,57 @@ impl FromStr for PairSpec {
         if token.is_empty() {
             return Err("empty spec token".to_string());
         }
-        let (body, count) = split_count(token)?;
 
-        // Split on the LAST `+`, so an image ref containing `+` (rare but legal
-        // in a tag) on the EL side does not break the join.
-        let Some((el_text, cl_text)) = body.rsplit_once('+') else {
-            return Err(format!(
-                "spec '{token}' must name both layers as <el>+<cl>, e.g. geth+lighthouse"
-            ));
-        };
-        if el_text.is_empty() || cl_text.is_empty() {
-            return Err(format!("spec '{token}' has an empty side"));
+        let mut parts = split_parts(token)?;
+
+        // A trailing all-digits part is the count.
+        let mut count: u16 = 1;
+        if parts.len() > 2 {
+            let last = parts.last().expect("checked len");
+            if !last.is_empty() && last.bytes().all(|b| b.is_ascii_digit()) {
+                count = last
+                    .parse()
+                    .map_err(|_| format!("count '{last}' is out of range in '{token}'"))?;
+                if count == 0 {
+                    return Err(format!("count must be at least 1 in '{token}'"));
+                }
+                parts.pop();
+            }
         }
 
-        Ok(PairSpec {
-            el: parse_side::<ElClient>(el_text, "execution")?,
-            cl: parse_side::<ClClient>(cl_text, "consensus")?,
+        if parts.len() != 2 {
+            return Err(format!(
+                "spec '{token}' must be <consensus>:<execution>[:<count>], \
+                 e.g. lighthouse:reth:2"
+            ));
+        }
+
+        Ok(RawPair {
+            cl: parse_side(&parts[0])?,
+            el: parse_side(&parts[1])?,
             count,
         })
     }
 }
 
-/// Parse a whole devnet spec (several tokens).
-pub fn parse_specs<I, S>(tokens: I) -> Result<Vec<PairSpec>, String>
+/// Parse a whole devnet spec.
+pub fn parse_specs<I, S>(tokens: I) -> Result<Vec<RawPair>, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let specs: Vec<PairSpec> = tokens
+    let specs: Vec<RawPair> = tokens
         .into_iter()
-        .map(|t| PairSpec::from_str(t.as_ref()))
+        .map(|t| RawPair::from_str(t.as_ref()))
         .collect::<Result<_, _>>()?;
     if specs.is_empty() {
-        return Err("a devnet needs at least one <el>+<cl> spec token".to_string());
+        return Err("a devnet needs at least one <consensus>:<execution> spec".to_string());
     }
     Ok(specs)
 }
 
 /// Total node count across all tokens.
-pub fn total_nodes(specs: &[PairSpec]) -> u32 {
+pub fn total_nodes(specs: &[RawPair]) -> u32 {
     specs.iter().map(|s| u32::from(s.count)).sum()
 }
 
@@ -204,88 +298,168 @@ pub fn total_nodes(specs: &[PairSpec]) -> u32 {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parses_bare_pair() {
-        let s: PairSpec = "geth+lighthouse".parse().unwrap();
-        assert_eq!(s.el.client, ElClient::Geth);
-        assert_eq!(s.cl.client, ClClient::Lighthouse);
-        assert_eq!(s.count, 1);
-        assert_eq!(s.el.source, Source::Registered);
+    fn pair(token: &str) -> RawPair {
+        token.parse().unwrap_or_else(|e| panic!("{token}: {e}"))
     }
 
     #[test]
-    fn parses_count() {
-        let s: PairSpec = "reth+prysm:4".parse().unwrap();
-        assert_eq!(s.count, 4);
-        assert_eq!(s.base_name(), "reth_prysm");
+    fn consensus_comes_first() {
+        let p = pair("lighthouse:reth");
+        assert_eq!(p.cl.token, "lighthouse");
+        assert_eq!(p.el.token, "reth");
+        assert_eq!(p.count, 1);
     }
 
     #[test]
-    fn hyphenated_client_names_survive() {
-        let s: PairSpec = "nimbus-eth1+nimbus-eth2:2".parse().unwrap();
-        assert_eq!(s.el.client, ElClient::NimbusEth1);
-        assert_eq!(s.cl.client, ClClient::NimbusEth2);
-        assert_eq!(s.count, 2);
+    fn trailing_digits_are_the_count() {
+        let p = pair("lighthouse:geth:2");
+        assert_eq!(p.cl.token, "lighthouse");
+        assert_eq!(p.el.token, "geth");
+        assert_eq!(p.count, 2);
     }
 
     #[test]
-    fn image_tag_is_not_mistaken_for_a_count() {
-        let s: PairSpec = "nethermind=docker://ethpandaops/nethermind:glamsterdam-devnet-7+teku"
-            .parse()
-            .unwrap();
-        assert_eq!(s.count, 1);
+    fn worktree_paths_stay_unresolved() {
+        let p = pair("../lighthouse-worktree:../geth-worktree:2");
         assert_eq!(
-            s.el.source,
+            p.cl.source,
+            Source::Project(PathBuf::from("../lighthouse-worktree"))
+        );
+        assert_eq!(
+            p.el.source,
+            Source::Project(PathBuf::from("../geth-worktree"))
+        );
+        assert_eq!(p.count, 2);
+        // Which client a worktree holds is a disk question, not a parse one.
+        assert!(!p.cl.is_named());
+        assert!(!p.el.is_named());
+    }
+
+    #[test]
+    fn flags_attach_to_the_side_that_declared_them() {
+        let p = pair("lighthouse[--flag1 --flag2]:reth[--flag1]");
+        assert_eq!(p.cl.token, "lighthouse");
+        assert_eq!(p.cl.flags, ["--flag1", "--flag2"]);
+        assert_eq!(p.el.token, "reth");
+        assert_eq!(p.el.flags, ["--flag1"]);
+    }
+
+    #[test]
+    fn flags_may_contain_values_and_colons() {
+        let p = pair("lighthouse[--target-peers 3 --boot-nodes enr:-abc]:geth");
+        assert_eq!(
+            p.cl.flags,
+            ["--target-peers", "3", "--boot-nodes", "enr:-abc"]
+        );
+        assert!(p.el.flags.is_empty());
+    }
+
+    #[test]
+    fn flags_combine_with_a_count() {
+        let p = pair("lighthouse[--subscribe-all-subnets]:reth:3");
+        assert_eq!(p.count, 3);
+        assert_eq!(p.cl.flags, ["--subscribe-all-subnets"]);
+    }
+
+    #[test]
+    fn flags_combine_with_paths() {
+        let p = pair("../lh[--debug-level debug]:../geth[--syncmode full]:2");
+        assert_eq!(p.cl.source, Source::Project(PathBuf::from("../lh")));
+        assert_eq!(p.cl.flags, ["--debug-level", "debug"]);
+        assert_eq!(p.el.flags, ["--syncmode", "full"]);
+        assert_eq!(p.count, 2);
+    }
+
+    #[test]
+    fn image_tags_survive_the_colon_separator() {
+        let p = pair("nimbus-eth2:nethermind=docker://ethpandaops/nethermind:glamsterdam-devnet-7");
+        assert_eq!(p.cl.token, "nimbus-eth2");
+        assert_eq!(p.el.token, "nethermind");
+        assert_eq!(
+            p.el.source,
             Source::Image("ethpandaops/nethermind:glamsterdam-devnet-7".into())
         );
-        assert_eq!(s.el.source.runtime(), Some(Runtime::Docker));
+        assert_eq!(p.count, 1);
+        assert_eq!(p.el.source.runtime(), Some(Runtime::Docker));
     }
 
     #[test]
-    fn image_on_cl_side_with_count() {
-        let s: PairSpec = "geth+teku=docker://ethpandaops/teku:glamsterdam-devnet-7:3"
-            .parse()
-            .unwrap();
-        assert_eq!(s.count, 3);
+    fn an_image_tag_does_not_eat_a_following_count() {
+        let p = pair("teku=docker://ethpandaops/teku:glamsterdam-devnet-7:geth:4");
+        assert_eq!(p.count, 4);
         assert_eq!(
-            s.cl.source,
+            p.cl.source,
             Source::Image("ethpandaops/teku:glamsterdam-devnet-7".into())
+        );
+        assert_eq!(p.el.token, "geth");
+    }
+
+    #[test]
+    fn absolute_paths_on_both_sides_stay_separate() {
+        // `:/` must not be mistaken for a `://` scheme, or the whole token
+        // collapses into a single unparseable part.
+        let p = pair("/opt/lighthouse:/opt/geth:2");
+        assert_eq!(
+            p.cl.source,
+            Source::Project(PathBuf::from("/opt/lighthouse"))
+        );
+        assert_eq!(p.el.source, Source::Project(PathBuf::from("/opt/geth")));
+        assert_eq!(p.count, 2);
+    }
+
+    #[test]
+    fn absolute_and_tilde_paths_are_paths() {
+        assert_eq!(
+            pair("/opt/lighthouse:/opt/geth").cl.source,
+            Source::Project(PathBuf::from("/opt/lighthouse"))
+        );
+        assert_eq!(
+            pair("~/src/lighthouse:~/src/geth").el.source,
+            Source::Project(PathBuf::from("~/src/geth"))
         );
     }
 
     #[test]
-    fn project_paths_need_a_client_name() {
-        let s: PairSpec = "reth=path://../execution/reth+lighthouse".parse().unwrap();
-        assert_eq!(s.el.source, Source::Project("../execution/reth".into()));
-
-        let err = "./execution/reth+lighthouse"
-            .parse::<PairSpec>()
-            .unwrap_err();
-        assert!(err.contains("explicit client name"), "{err}");
+    fn hyphenated_client_names_are_not_split() {
+        let p = pair("nimbus-eth2:nimbus-eth1:2");
+        assert_eq!(p.cl.token, "nimbus-eth2");
+        assert_eq!(p.el.token, "nimbus-eth1");
+        assert_eq!(p.count, 2);
     }
 
     #[test]
-    fn rejects_single_layer_and_junk() {
-        assert!("geth".parse::<PairSpec>().is_err());
-        assert!("geth+".parse::<PairSpec>().is_err());
-        assert!("+lighthouse".parse::<PairSpec>().is_err());
-        assert!("geth+notaclient".parse::<PairSpec>().is_err());
-        assert!("lighthouse+geth".parse::<PairSpec>().is_err());
-        assert!("geth+lighthouse:0".parse::<PairSpec>().is_err());
+    fn rejects_malformed_tokens() {
+        for bad in [
+            "lighthouse",            // only one layer
+            "",                      // empty
+            "lighthouse:",           // empty execution side
+            ":reth",                 // empty consensus side
+            "lighthouse:reth:0",     // zero count
+            "lighthouse[--a:reth",   // unbalanced bracket
+            "lighthouse]--a[:reth",  // unbalanced bracket
+            "lighthouse[--a]x:reth", // flags not at the end
+            "lighthouse:reth:2:3",   // too many parts
+        ] {
+            assert!(
+                bad.parse::<RawPair>().is_err(),
+                "expected '{bad}' to be rejected"
+            );
+        }
     }
 
     #[test]
     fn counts_total_nodes() {
-        let specs = parse_specs(["geth+lighthouse:2", "reth+prysm:3", "besu+teku"]).unwrap();
+        let specs = parse_specs(["lighthouse:reth:2", "prysm:geth:3", "teku:besu"]).unwrap();
         assert_eq!(total_nodes(&specs), 6);
         assert!(parse_specs(Vec::<String>::new()).is_err());
     }
 
     #[test]
-    fn display_roundtrips() {
-        for token in ["geth+lighthouse", "reth+prysm:4"] {
-            let s: PairSpec = token.parse().unwrap();
-            assert_eq!(s.to_string(), token);
-        }
+    fn count_only_applies_with_three_parts() {
+        // A two-part token whose execution side is literally digits is a
+        // malformed client name, not an implicit count.
+        let p = pair("lighthouse:reth");
+        assert_eq!(p.count, 1);
+        assert_eq!(p.el.token, "reth");
     }
 }

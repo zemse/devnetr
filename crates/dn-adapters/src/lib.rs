@@ -12,8 +12,10 @@ use dn_core::{ClClient, ClContext, ElClient, ElContext, VcContext};
 
 pub mod cl;
 pub mod el;
+pub mod resolve;
 mod util;
 
+pub use resolve::{resolve, resolve_all, Executable, ResolvedPair, ResolvedSide, Workspace};
 pub use util::{git_commit, log_level};
 
 /// An execution-client strategy.

@@ -21,7 +21,7 @@ struct Cli {
 enum Command {
     /// Show the nodes, ports and argv a devnet spec would produce.
     Plan {
-        /// Spec tokens, e.g. `geth+lighthouse:2 reth+prysm`.
+        /// Spec tokens, e.g. `lighthouse:reth:2 prysm:geth`.
         specs: Vec<String>,
         /// Devnet name, used for paths.
         #[arg(long, default_value = "t1")]
@@ -63,6 +63,10 @@ fn cmd_plan(
     show_argv: bool,
 ) -> anyhow::Result<()> {
     let specs = dn_core::parse_specs(specs).map_err(|e| anyhow::anyhow!(e))?;
+    let workspace = std::env::current_dir()
+        .ok()
+        .and_then(|d| dn_adapters::Workspace::discover(&d));
+    let resolved = dn_adapters::resolve_all(&specs, workspace.as_ref(), false)?;
     let cfg = ChainConfig::default();
 
     if let Some(spec) = from_devnet {
@@ -89,7 +93,7 @@ fn cmd_plan(
         dir,
     };
 
-    let nodes = plan::plan(name, &specs, &cfg, artifacts)?;
+    let nodes = plan::plan(name, &resolved, &cfg, artifacts)?;
     println!(
         "devnet    {name}  chain {}  {} node(s)  gloas@epoch {}",
         cfg.chain_id,
@@ -97,11 +101,19 @@ fn cmd_plan(
         cfg.gloas_fork_epoch
     );
 
-    for node in &nodes {
+    for planned in &nodes {
+        let node = &planned.ctx;
         println!();
+        println!("{}", node.node_id);
         println!(
-            "{}  el={} ({})  cl={} ({})",
-            node.node_id, node.el.client, node.el.runtime, node.cl.client, node.cl.runtime
+            "  cl  {:<12} {}",
+            node.cl.client.as_str(),
+            describe(&planned.cl_exe)
+        );
+        println!(
+            "  el  {:<12} {}",
+            node.el.client.as_str(),
+            describe(&planned.el_exe)
         );
         println!(
             "  rpc {}  engine {}  beacon {}",
@@ -128,6 +140,15 @@ fn cmd_plan(
         }
     }
     Ok(())
+}
+
+/// One-line description of where a side's executable comes from.
+fn describe(exe: &dn_adapters::Executable) -> String {
+    match exe {
+        dn_adapters::Executable::Binary(p) => format!("binary {}", p.display()),
+        dn_adapters::Executable::Build { dir, .. } => format!("build   {}", dir.display()),
+        dn_adapters::Executable::Image(r) => format!("image   {r}"),
+    }
 }
 
 fn cmd_clients() -> anyhow::Result<()> {

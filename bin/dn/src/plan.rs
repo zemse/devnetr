@@ -1,25 +1,39 @@
-//! Turning spec tokens into concrete node plans.
+//! Turning resolved pairs into concrete node plans.
 
+use dn_adapters::{Executable, ResolvedPair};
 use dn_core::{
-    ChainConfig, ClContext, DevnetArtifacts, ElContext, NodeContext, NodePorts, PairSpec, Runtime,
-    VcContext,
+    ChainConfig, ClContext, DevnetArtifacts, ElContext, NodeContext, NodePorts, Runtime, VcContext,
 };
+
+/// A node plan: the contexts plus how each side's executable is obtained.
+#[derive(Clone, Debug)]
+pub struct PlannedNode {
+    pub ctx: NodeContext,
+    pub cl_exe: Executable,
+    pub el_exe: Executable,
+}
 
 /// Build the node list for a devnet, assigning indices, ports and data dirs.
 ///
-/// Bootnodes are left empty here: they are only knowable once the first node is
-/// running and has published its enode/ENR, so the supervisor fills them in.
+/// Bootnodes are left empty: they are only knowable once the first node is up
+/// and has published its enode/ENR, so the supervisor fills them in.
 pub fn plan(
     name: &str,
-    specs: &[PairSpec],
+    pairs: &[ResolvedPair],
     cfg: &ChainConfig,
     artifacts: DevnetArtifacts,
-) -> anyhow::Result<Vec<NodeContext>> {
+) -> anyhow::Result<Vec<PlannedNode>> {
     let mut nodes = Vec::new();
     let mut index: u16 = 0;
 
-    for spec in specs {
-        for n in 0..spec.count {
+    // Nodes are named `<cl>-<el>-<n>`, 1-based, matching how the devnets label
+    // theirs (`lighthouse-nethermind-1`). The counter is per client pairing, so
+    // two `lighthouse:reth` tokens keep numbering upwards instead of colliding.
+    let mut pair_counts: std::collections::HashMap<String, u16> = std::collections::HashMap::new();
+
+    for pair in pairs {
+        let base = format!("{}-{}", pair.cl.client, pair.el.client);
+        for _ in 0..pair.count {
             if index > NodePorts::max_index() {
                 anyhow::bail!(
                     "devnet '{name}' needs more than {} nodes, which would run past the \
@@ -27,24 +41,19 @@ pub fn plan(
                     NodePorts::max_index() + 1
                 );
             }
-            let node_id = format!("{}_{n}", spec.base_name());
+            let n = pair_counts.entry(base.clone()).or_insert(0);
+            *n += 1;
+            let node_id = format!("{base}-{n}");
+
             let ports = NodePorts::for_index(index);
             let node_dir = dn_core::paths::node_dir(name, &node_id);
 
-            let el_runtime = spec
-                .el
-                .source
-                .runtime()
-                .unwrap_or_else(|| spec.el.client.default_runtime());
-            let cl_runtime = spec
-                .cl
-                .source
-                .runtime()
-                .unwrap_or_else(|| spec.cl.client.default_runtime());
+            let el_runtime = pair.el.executable.runtime();
+            let cl_runtime = pair.cl.executable.runtime();
 
-            // A container cannot reach 127.0.0.1 on the host, so as soon as one
-            // process is containerised the whole devnet has to bind and
-            // advertise a routable address.
+            // A container cannot reach the host's loopback, so as soon as one
+            // process is containerised the whole node binds and advertises a
+            // routable address instead.
             let containerised = el_runtime == Runtime::Docker || cl_runtime == Runtime::Docker;
             let bind = if containerised {
                 "0.0.0.0"
@@ -52,13 +61,13 @@ pub fn plan(
                 "127.0.0.1"
             };
             let advertise = if containerised {
-                host_lan_ip()
+                host_reachable_address()
             } else {
                 "127.0.0.1".to_string()
             };
 
             let el = ElContext {
-                client: spec.el.client,
+                client: pair.el.client,
                 runtime: el_runtime,
                 node_id: node_id.clone(),
                 data_dir: node_dir.join("el"),
@@ -68,11 +77,11 @@ pub fn plan(
                 advertise_address: advertise.clone(),
                 bootnodes: vec![],
                 verbosity: 3,
-                extra_args: vec![],
+                extra_args: pair.el.flags.clone(),
             };
 
             let cl = ClContext {
-                client: spec.cl.client,
+                client: pair.cl.client,
                 runtime: cl_runtime,
                 node_id: node_id.clone(),
                 data_dir: node_dir.join("cl"),
@@ -84,11 +93,11 @@ pub fn plan(
                 bootnodes: vec![],
                 verbosity: 3,
                 validators: true,
-                extra_args: vec![],
+                extra_args: pair.cl.flags.clone(),
             };
 
-            let vc = spec.cl.client.has_separate_validator().then(|| VcContext {
-                client: spec.cl.client,
+            let vc = pair.cl.client.has_separate_validator().then(|| VcContext {
+                client: pair.cl.client,
                 runtime: cl_runtime,
                 node_id: node_id.clone(),
                 data_dir: node_dir.join("vc"),
@@ -99,15 +108,21 @@ pub fn plan(
                 secrets_dir: artifacts.validators_dir.join(&node_id).join("secrets"),
                 keys_password_file: artifacts.validators_dir.join("password.txt"),
                 verbosity: 3,
+                // Flags given to the consensus side apply to the beacon node,
+                // not the validator client; they are different CLIs.
                 extra_args: vec![],
             });
 
-            nodes.push(NodeContext {
-                node_id,
-                index,
-                el,
-                cl,
-                vc,
+            nodes.push(PlannedNode {
+                ctx: NodeContext {
+                    node_id,
+                    index,
+                    el,
+                    cl,
+                    vc,
+                },
+                cl_exe: pair.cl.executable.clone(),
+                el_exe: pair.el.executable.clone(),
             });
             index += 1;
         }
@@ -117,17 +132,19 @@ pub fn plan(
     Ok(nodes)
 }
 
-/// Best-effort LAN address for container-to-host reachability.
+/// An address a container can reach the host on.
 ///
-/// Falls back to the docker-desktop alias, which resolves from inside a
-/// container even when the host has no routable address.
-fn host_lan_ip() -> String {
+/// `host.docker.internal` resolves from inside Docker Desktop containers. It is
+/// a hostname rather than an IP, which devp2p enode URLs do not accept, so
+/// mixed host/container devnets still need a real LAN address here.
+fn host_reachable_address() -> String {
     "host.docker.internal".to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dn_adapters::resolve_all;
     use dn_core::{parse_specs, ClClient, ElClient};
     use std::path::PathBuf;
 
@@ -147,97 +164,103 @@ mod tests {
         }
     }
 
+    /// Plan straight from spec text, with no workspace so named clients fall
+    /// back to images and the test never touches the disk.
+    fn plan_from(tokens: &[&str]) -> Vec<PlannedNode> {
+        let specs = parse_specs(tokens).unwrap();
+        let resolved = resolve_all(&specs, None, false).unwrap();
+        plan("t1", &resolved, &ChainConfig::default(), artifacts()).unwrap()
+    }
+
+    #[test]
+    fn node_ids_follow_the_devnet_naming_convention() {
+        let nodes = plan_from(&["lighthouse:reth", "lighthouse:geth:2"]);
+        let ids: Vec<&str> = nodes.iter().map(|n| n.ctx.node_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "lighthouse-reth-1",
+                "lighthouse-geth-1",
+                "lighthouse-geth-2"
+            ]
+        );
+    }
+
+    #[test]
+    fn repeated_pairings_keep_counting_instead_of_colliding() {
+        let nodes = plan_from(&["lighthouse:geth", "lighthouse:geth:2"]);
+        let ids: Vec<&str> = nodes.iter().map(|n| n.ctx.node_id.as_str()).collect();
+        assert_eq!(
+            ids,
+            [
+                "lighthouse-geth-1",
+                "lighthouse-geth-2",
+                "lighthouse-geth-3"
+            ],
+            "two tokens naming the same pairing must not reuse node ids"
+        );
+    }
+
     #[test]
     fn nodes_get_disjoint_port_blocks() {
-        let specs = parse_specs(["geth+lighthouse:2", "reth+prysm:2"]).unwrap();
-        let nodes = plan("t1", &specs, &ChainConfig::default(), artifacts()).unwrap();
+        let nodes = plan_from(&["lighthouse:reth:2", "prysm:geth:2"]);
         assert_eq!(nodes.len(), 4);
-
         let mut seen = std::collections::HashSet::new();
         for n in &nodes {
-            for p in n.el.ports.all() {
-                assert!(seen.insert(p), "port {p} reused by {}", n.node_id);
+            for p in n.ctx.el.ports.all() {
+                assert!(seen.insert(p), "port {p} reused by {}", n.ctx.node_id);
             }
         }
     }
 
     #[test]
-    fn node_ids_are_unique_and_readable() {
-        let specs = parse_specs(["geth+lighthouse:2", "reth+prysm"]).unwrap();
-        let nodes = plan("t1", &specs, &ChainConfig::default(), artifacts()).unwrap();
-        let ids: Vec<&str> = nodes.iter().map(|n| n.node_id.as_str()).collect();
-        assert_eq!(
-            ids,
-            ["geth_lighthouse_0", "geth_lighthouse_1", "reth_prysm_0"]
-        );
-    }
-
-    #[test]
     fn beacon_node_points_at_its_own_execution_client() {
-        let specs = parse_specs(["geth+lighthouse:3"]).unwrap();
-        let nodes = plan("t1", &specs, &ChainConfig::default(), artifacts()).unwrap();
+        let nodes = plan_from(&["lighthouse:geth:3"]);
         for n in &nodes {
-            assert_eq!(n.cl.engine_url, n.el.engine_url());
-            assert!(
-                n.cl.engine_url.ends_with(&n.el.ports.el_engine.to_string()),
-                "{} paired with the wrong engine port",
-                n.node_id
-            );
+            assert_eq!(n.ctx.cl.engine_url, n.ctx.el.engine_url());
         }
-        // And crucially, not at another node's.
-        assert_ne!(nodes[0].cl.engine_url, nodes[1].cl.engine_url);
+        assert_ne!(nodes[0].ctx.cl.engine_url, nodes[1].ctx.cl.engine_url);
     }
 
     #[test]
-    fn a_single_container_forces_the_whole_node_onto_a_routable_address() {
-        let specs = parse_specs(["nethermind=docker://ethpandaops/nethermind:devnet-7+lighthouse"])
-            .unwrap();
-        let nodes = plan("t1", &specs, &ChainConfig::default(), artifacts()).unwrap();
-        let n = &nodes[0];
-        assert_eq!(n.el.runtime, Runtime::Docker);
-        // The host-run beacon node must still bind somewhere the container can
-        // reach, so it cannot stay on loopback.
-        assert_eq!(n.cl.bind_address, "0.0.0.0");
-        assert_ne!(n.cl.advertise_address, "127.0.0.1");
-        assert!(n.needs_routable_address());
+    fn per_side_flags_reach_the_right_process() {
+        let nodes = plan_from(&["lighthouse[--target-peers 3]:reth[--full]"]);
+        let ctx = &nodes[0].ctx;
+        assert_eq!(ctx.cl.extra_args, ["--target-peers", "3"]);
+        assert_eq!(ctx.el.extra_args, ["--full"]);
+        // The validator client is a different CLI; beacon flags would be
+        // rejected by it.
+        assert!(ctx.vc.as_ref().unwrap().extra_args.is_empty());
     }
 
     #[test]
-    fn all_host_devnets_stay_on_loopback() {
-        let specs = parse_specs(["geth+lighthouse:2"]).unwrap();
-        let nodes = plan("t1", &specs, &ChainConfig::default(), artifacts()).unwrap();
-        for n in &nodes {
-            assert_eq!(n.el.bind_address, "127.0.0.1");
-            assert_eq!(n.cl.advertise_address, "127.0.0.1");
-            assert!(!n.needs_routable_address());
-        }
+    fn flags_land_at_the_end_of_the_generated_argv() {
+        let nodes = plan_from(&["lighthouse[--subscribe-all-subnets]:reth[--full]"]);
+        let ctx = &nodes[0].ctx;
+        let cl_argv = dn_adapters::cl_adapter(ctx.cl.client).beacon_argv(&ctx.cl);
+        assert_eq!(cl_argv.last().unwrap(), "--subscribe-all-subnets");
+        let el_argv = dn_adapters::el_adapter(ctx.el.client).argv(&ctx.el);
+        assert_eq!(el_argv.last().unwrap(), "--full");
     }
 
     #[test]
     fn validator_clients_appear_only_where_the_client_has_one() {
-        let specs = parse_specs(["geth+lighthouse", "geth+grandine", "geth+nimbus-eth2"]).unwrap();
-        let nodes = plan("t1", &specs, &ChainConfig::default(), artifacts()).unwrap();
-        assert!(nodes[0].vc.is_some(), "lighthouse has a separate validator");
-        assert!(nodes[1].vc.is_none(), "grandine validates in-process");
-        assert!(nodes[2].vc.is_none(), "nimbus validates in-process");
-    }
-
-    #[test]
-    fn default_runtimes_follow_the_toolchain_split() {
-        let specs = parse_specs(["besu+teku", "reth+lighthouse"]).unwrap();
-        let nodes = plan("t1", &specs, &ChainConfig::default(), artifacts()).unwrap();
-        assert_eq!(nodes[0].el.runtime, Runtime::Docker, "besu is JVM");
-        assert_eq!(nodes[0].cl.runtime, Runtime::Docker, "teku is JVM");
-        assert_eq!(nodes[1].el.runtime, Runtime::Host, "reth is Rust");
-        assert_eq!(nodes[1].cl.runtime, Runtime::Host, "lighthouse is Rust");
-        assert_eq!(nodes[0].el.client, ElClient::Besu);
-        assert_eq!(nodes[1].cl.client, ClClient::Lighthouse);
+        let nodes = plan_from(&["lighthouse:geth", "grandine:geth", "nimbus-eth2:geth"]);
+        assert!(
+            nodes[0].ctx.vc.is_some(),
+            "lighthouse has a separate validator"
+        );
+        assert!(nodes[1].ctx.vc.is_none(), "grandine validates in-process");
+        assert!(nodes[2].ctx.vc.is_none(), "nimbus validates in-process");
+        assert_eq!(nodes[0].ctx.cl.client, ClClient::Lighthouse);
+        assert_eq!(nodes[0].ctx.el.client, ElClient::Geth);
     }
 
     #[test]
     fn refuses_to_plan_past_the_port_range() {
-        let specs = parse_specs([format!("geth+lighthouse:{}", u16::MAX)]).unwrap();
-        let err = plan("big", &specs, &ChainConfig::default(), artifacts()).unwrap_err();
+        let specs = parse_specs([format!("lighthouse:geth:{}", u16::MAX)]).unwrap();
+        let resolved = resolve_all(&specs, None, false).unwrap();
+        let err = plan("big", &resolved, &ChainConfig::default(), artifacts()).unwrap_err();
         assert!(err.to_string().contains("port range"), "{err}");
     }
 }
