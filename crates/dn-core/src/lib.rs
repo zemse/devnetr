@@ -2,6 +2,7 @@
 //! port layout, chain parameters, observed state, and the contexts adapters
 //! turn into argv.
 
+pub mod build_info;
 pub mod chain;
 pub mod node;
 pub mod paths;
@@ -10,6 +11,7 @@ pub mod snapshot;
 pub mod spec;
 pub mod types;
 
+pub use build_info::{BuildInfo, Compatibility, PROTOCOL_VERSION};
 pub use chain::{ChainConfig, UpstreamDevnet, SLOTS_PER_EPOCH};
 pub use node::{ClContext, DevnetArtifacts, ElContext, NodeContext, VcContext};
 pub use ports::{NodePorts, BASE_PORT};

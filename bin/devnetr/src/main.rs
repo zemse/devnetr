@@ -63,6 +63,8 @@ enum Command {
         #[arg(long)]
         fix: bool,
     },
+    /// Show which build of devnetr this is.
+    Version,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -83,7 +85,34 @@ fn main() -> anyhow::Result<()> {
         Some(Command::Tui { demo }) => cmd_tui(demo),
         Some(Command::Clients) => cmd_clients(),
         Some(Command::Doctor { fix }) => cmd_doctor(fix),
+        Some(Command::Version) => cmd_version(),
     }
+}
+
+/// Print this build's identity.
+///
+/// The point of showing the executable and its mtime is the stale-binary trap:
+/// `cargo install` writes to `~/.cargo/bin` while `cargo build` writes to
+/// `target/`, so it is easy to fix something, rerun, and hit the old code with
+/// nothing on screen to suggest why. This is also exactly what a daemon reports
+/// over the wire, so the two can be compared by eye.
+fn cmd_version() -> anyhow::Result<()> {
+    let info = dn_core::BuildInfo::current();
+    println!("devnetr  {}", info.version);
+    println!(
+        "commit   {}{}",
+        info.git_sha,
+        if info.git_dirty { " (dirty)" } else { "" }
+    );
+    println!("protocol {}", dn_core::PROTOCOL_VERSION);
+    println!("exe      {}", info.exe.display());
+    println!(
+        "built    {} ({}, {} bytes)",
+        dn_core::build_info::format_utc(info.exe_modified),
+        dn_core::build_info::format_age(info.exe_modified, dn_daemon::observe::now_secs()),
+        info.exe_len
+    );
+    Ok(())
 }
 
 /// Resolve spec tokens against the sibling client checkouts.
