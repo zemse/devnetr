@@ -200,8 +200,7 @@ pub fn start(
     if let Some(vc) = nodes[0].vc.as_mut() {
         vc.start()?;
     }
-    settle();
-    nodes[0].check_alive()?;
+    watch_startup(&mut nodes[..1])?;
 
     if nodes.len() > 1 {
         let addrs = dn_daemon::discover::wait_for_addresses(
@@ -219,20 +218,29 @@ pub fn start(
                 vc.start()?;
             }
         }
-        settle();
-        for node in nodes.iter_mut().skip(1) {
-            node.check_alive()?;
-        }
+        watch_startup(&mut nodes[1..])?;
     }
 
     devnet.nodes = nodes;
     Ok(())
 }
 
-/// Long enough for a client that is going to reject its own arguments or fail
-/// to bind to have done so, and short enough not to be felt.
-fn settle() {
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+/// Watch a node for long enough to catch a client that rejects its own
+/// arguments or cannot bind.
+///
+/// Polled rather than slept once, so a fast failure is reported immediately
+/// while a slow one still gets caught. The window is set by the slowest
+/// starter: lodestar is a Node process that validates its options several
+/// seconds in, well past the point a Rust or Go client would have exited.
+fn watch_startup(nodes: &mut [NodeProcesses]) -> anyhow::Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while std::time::Instant::now() < deadline {
+        for node in nodes.iter_mut() {
+            node.check_alive()?;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    Ok(())
 }
 
 /// Snapshot a running devnet by polling every node.

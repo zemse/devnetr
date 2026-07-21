@@ -81,6 +81,10 @@ impl ClAdapter for LodestarAdapter {
             "--rest.namespace=*".into(),
             format!("--port={}", ctx.ports.cl_p2p_tcp),
             format!("--discoveryPort={}", ctx.ports.cl_p2p_udp),
+            // lodestar defaults its QUIC port to `port + 1`, which is exactly
+            // the discovery port in this layout. It refuses to start on the
+            // collision rather than picking another, so pin it explicitly.
+            format!("--quicPort={}", ctx.ports.cl_p2p_quic),
             format!("--enr.ip={}", ctx.advertise_address),
             format!("--enr.tcp={}", ctx.ports.cl_p2p_tcp),
             format!("--enr.udp={}", ctx.ports.cl_p2p_udp),
