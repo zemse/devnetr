@@ -389,6 +389,7 @@ mod tests {
             age_secs: 0,
             proposer: None,
             block_number: proposed.then_some(slot),
+            confirmed_at_slot: proposed.then_some(slot + 1),
         }
     }
 

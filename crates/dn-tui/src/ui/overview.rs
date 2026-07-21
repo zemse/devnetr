@@ -225,6 +225,11 @@ fn slot_table(snap: &DevnetSnapshot) -> Table<'static> {
     Table::new(
         rows,
         [
+            // The shield gets a column of its own, two cells wide. Emoji are
+            // double width in most terminals but not all agree, and giving it
+            // a fixed column means a disagreement cannot shift everything to
+            // its right.
+            Constraint::Length(2),
             Constraint::Length(7),
             Constraint::Length(5),
             Constraint::Length(9),
@@ -232,13 +237,29 @@ fn slot_table(snap: &DevnetSnapshot) -> Table<'static> {
             Constraint::Min(8),
         ],
     )
-    .header(header(&["slot", "epoch", "status", "age", "proposer"]))
+    .header(header(&["", "slot", "epoch", "status", "age", "proposer"]))
     .column_spacing(1)
     .block(Block::bordered().title(" recent slots "))
 }
 
+/// The fast confirmation rule's mark, as dora draws it.
+///
+/// A confirmed block will not revert, which on a devnet is the earliest
+/// trustworthy signal that a slot stuck: it arrives about a slot after the
+/// proposal, where finality is two epochs away.
+const CONFIRMED: &str = "🛡";
+
 fn slot_row(row: &SlotRow) -> Row<'static> {
+    let shield = match row.confirmation_lag() {
+        // Same-slot confirmation is the rule working as intended; a laggard
+        // still confirmed, so it is marked but not celebrated.
+        Some(0) => Span::styled(CONFIRMED, f::ok_style()),
+        Some(_) => Span::styled(CONFIRMED, Style::default().fg(f::WARN)),
+        None => Span::raw(""),
+    };
+
     Row::new(vec![
+        shield,
         Span::raw(row.slot.to_string()),
         Span::styled(row.epoch.to_string(), f::muted_style()),
         Span::styled(row.status.as_str(), f::slot_style(row.status)),

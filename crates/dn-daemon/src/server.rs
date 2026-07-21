@@ -188,6 +188,7 @@ impl Daemon {
             ),
             nodes: Vec::new(),
             started_at: crate::observe::now_secs(),
+            confirmations: None,
             slots: Vec::new(),
         };
 

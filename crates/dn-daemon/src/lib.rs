@@ -1,6 +1,7 @@
 //! Building, starting, and watching a devnet.
 
 pub mod build;
+pub mod confirm;
 pub mod devnet;
 pub mod discover;
 pub mod ipc;

@@ -73,6 +73,13 @@ impl ClAdapter for LighthouseAdapter {
             "--disable-packet-filter".into(),
             // A devnet genesis has no checkpoint to weak-subjectivity check.
             "--allow-insecure-genesis-sync".into(),
+            // The fast confirmation rule, off by default. A devnet exists to
+            // exercise what is being shipped, and without this the node never
+            // publishes the `fast_confirmation` event the dashboard reads, so
+            // every slot looks unconfirmed. It also feeds the confirmed root to
+            // the execution layer as `safe_block_hash`, which is worth having
+            // under test.
+            "--enable-fast-confirmation".into(),
             "--metrics".into(),
             format!("--metrics-address={}", ctx.bind_address),
             format!("--metrics-port={}", ctx.ports.cl_metrics),

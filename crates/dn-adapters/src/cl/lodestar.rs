@@ -92,6 +92,10 @@ impl ClAdapter for LodestarAdapter {
             "--nat=true".into(),
             "--network.connectToDiscv5Bootnodes=true".into(),
             "--chain.persistInvalidSszObjects=true".into(),
+            // The fast confirmation rule, off by default here as in lighthouse.
+            // Enabled so the node publishes `fast_confirmation` events and the
+            // dashboard can mark slots as confirmed.
+            "--chain.fastConfirmation=true".into(),
             "--metrics".into(),
             format!("--metrics.address={}", ctx.bind_address),
             format!("--metrics.port={}", ctx.ports.cl_metrics),

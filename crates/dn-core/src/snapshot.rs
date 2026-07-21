@@ -77,6 +77,30 @@ pub struct SlotRow {
     pub proposer: Option<String>,
     /// Execution block number, if the slot carried a payload.
     pub block_number: Option<u64>,
+    /// The slot at which the fast confirmation rule confirmed this block.
+    ///
+    /// The rule can declare a block canonical about a slot after it is
+    /// proposed, long before it is finalized, so this is the earliest point the
+    /// block was known not to revert. `None` means either not confirmed yet or
+    /// a beacon node that does not publish confirmations.
+    #[serde(default)]
+    pub confirmed_at_slot: Option<u64>,
+}
+
+impl SlotRow {
+    /// Whether the fast confirmation rule has confirmed this block.
+    pub fn is_confirmed(&self) -> bool {
+        self.confirmed_at_slot.is_some()
+    }
+
+    /// How many slots the confirmation took.
+    ///
+    /// Zero means confirmed within its own slot, which is the case the rule
+    /// exists for and the number worth watching on a devnet.
+    pub fn confirmation_lag(&self) -> Option<u64> {
+        self.confirmed_at_slot
+            .map(|at| at.saturating_sub(self.slot))
+    }
 }
 
 /// One row of the recent-epochs table.

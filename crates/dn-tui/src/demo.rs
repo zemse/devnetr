@@ -232,6 +232,15 @@ fn recent_slots() -> Vec<SlotRow> {
                     SlotStatus::Proposed => Some(1_014_882 - i as u64),
                     _ => None,
                 },
+                // The newest proposed block is deliberately left unconfirmed:
+                // the rule takes about a slot, so the top of a live table
+                // almost always has one waiting, and the layout has to look
+                // right with a gap in the shield column rather than only when
+                // every row is filled in.
+                confirmed_at_slot: match status {
+                    SlotStatus::Proposed if i > 2 => Some(slot + 1),
+                    _ => None,
+                },
             }
         })
         .collect()

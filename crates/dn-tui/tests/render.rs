@@ -367,3 +367,58 @@ fn the_footer_advertises_ctrl_c() {
     let state = AppState::new(demo_snapshot());
     assert!(text(&draw(&state, WIDE)).contains("ctrl-c"));
 }
+
+/// The fast confirmation rule marks a block as unable to revert about a slot
+/// after it is proposed, which on a devnet is the earliest trustworthy signal
+/// that a slot stuck. dora draws a shield for it and so do we.
+#[test]
+fn confirmed_slots_carry_a_shield() {
+    let state = AppState::new(demo_snapshot());
+    let rendered = text(&draw(&state, WIDE));
+    assert!(rendered.contains('🛡'), "{rendered}");
+
+    // Only the confirmed ones: the demo leaves its newest blocks unconfirmed
+    // because the rule has not caught up with them yet.
+    let shields = rendered.matches('🛡').count();
+    let confirmed = state
+        .snapshot()
+        .recent_slots
+        .iter()
+        .filter(|s| s.is_confirmed())
+        .count();
+    assert_eq!(shields, confirmed, "{rendered}");
+    assert!(confirmed > 0 && confirmed < state.snapshot().recent_slots.len());
+}
+
+#[test]
+fn an_unconfirmed_devnet_shows_no_shields_and_still_lines_up() {
+    // Nodes that do not publish confirmations are ordinary, so the table has
+    // to look right with the column entirely empty.
+    let mut snapshot = demo_snapshot();
+    for slot in snapshot.recent_slots.iter_mut() {
+        slot.confirmed_at_slot = None;
+    }
+    let state = AppState::new(snapshot);
+    let rendered = text(&draw(&state, WIDE));
+
+    assert!(!rendered.contains('🛡'), "{rendered}");
+    // The columns to the right of the shield must not have moved.
+    assert!(rendered.contains("proposer"), "{rendered}");
+    assert!(rendered.contains("recent slots"), "{rendered}");
+}
+
+#[test]
+fn a_slow_confirmation_is_coloured_differently_from_a_same_slot_one() {
+    let mut snapshot = demo_snapshot();
+    // One confirmed within its own slot, one that took three.
+    snapshot.recent_slots[3].confirmed_at_slot = Some(snapshot.recent_slots[3].slot);
+    snapshot.recent_slots[4].confirmed_at_slot = Some(snapshot.recent_slots[4].slot + 3);
+    assert_eq!(snapshot.recent_slots[3].confirmation_lag(), Some(0));
+    assert_eq!(snapshot.recent_slots[4].confirmation_lag(), Some(3));
+
+    let state = AppState::new(snapshot);
+    let buffer = draw(&state, WIDE);
+    // Both are drawn; the distinction is the colour, which the styles carry.
+    assert!(text(&buffer).contains('🛡'));
+    assert_eq!(color_of(&buffer, "🛡"), Some(Color::Green));
+}

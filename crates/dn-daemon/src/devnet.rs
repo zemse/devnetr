@@ -32,6 +32,9 @@ pub struct Devnet {
     /// Not the genesis time: a devnet stopped and started again keeps its
     /// genesis but is a new thing to supervise.
     pub started_at: u64,
+    /// Subscription to the fast confirmation rule, once a node is up to
+    /// subscribe to. `None` until the devnet starts.
+    pub confirmations: Option<crate::confirm::ConfirmationWatcher>,
     /// Recent slots, oldest first, accumulated across snapshots.
     ///
     /// Kept here rather than rebuilt per snapshot because a slot's outcome
@@ -188,6 +191,7 @@ pub fn create(
             artifacts,
             nodes: Vec::new(),
             started_at: crate::observe::now_secs(),
+            confirmations: None,
             slots: Vec::new(),
         },
         binaries,
@@ -266,6 +270,15 @@ pub fn start(
             }
         }
         watch_startup(&mut nodes[1..])?;
+    }
+
+    // Subscribe once every node is serving. Confirmations are a stream rather
+    // than something pollable, so this is the one observation devnetr has to
+    // hold a connection open for.
+    if let Some(node) = nodes.iter().find(|n| n.ctx.cl.validators) {
+        devnet.confirmations = Some(crate::confirm::ConfirmationWatcher::spawn(
+            node.ctx.beacon_url(),
+        ));
     }
 
     devnet.nodes = nodes;
@@ -422,11 +435,23 @@ fn record_slots(devnet: &mut Devnet, head: u64, timeout: std::time::Duration) {
                 .proposer_index
                 .and_then(|index| attribute(&devnet.nodes, index)),
             block_number: info.block_number,
+            confirmed_at_slot: None,
         });
     }
 
     let excess = devnet.slots.len().saturating_sub(HISTORY as usize);
     devnet.slots.drain(..excess);
+
+    // Applied on every pass, not just for new rows: confirmation arrives about
+    // a slot after the block, so a row recorded the moment it was proposed is
+    // almost always still unconfirmed when it is first written.
+    if let Some(watcher) = &devnet.confirmations {
+        for row in devnet.slots.iter_mut() {
+            if row.confirmed_at_slot.is_none() {
+                row.confirmed_at_slot = watcher.confirmed_at(row.slot);
+            }
+        }
+    }
 }
 
 /// Which node owns a validator index.
