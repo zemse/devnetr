@@ -38,21 +38,34 @@
       four beacon nodes on the same head root, all four execution clients at
       the same height.
 
+- [x] **The daemon.** One per `DN_HOME` on a unix socket, owning every devnet
+      under it, so `up` returns in about four seconds and the chain keeps
+      running. Brought `ls`, `stop`, `rm` and `daemon start|status|stop|restart`
+      with it, and `tui` can finally attach to a running devnet.
+- [x] **A build handshake on every connection.** Protocol version refuses,
+      build identity warns. Caught a real stale daemon where both sides
+      reported the same git sha.
+- [x] **The TUI against a live devnet**, which had only ever run in `--demo`.
+
 ## Next
 
-- [ ] **Orphaned clients.** SIGKILL on devnetr skips the supervisor's `Drop`,
-      leaving clients holding their ports so the next run cannot bind. Write
-      the pids into the devnet dir and reap them on the next `up`.
 - [ ] Docker runtime, which unblocks besu, teku, nethermind and both nimbus
       clients. Rejected up front today.
 - [ ] **Ports are fixed by node index, not by devnet**, so two devnets cannot
-      run at once: the second silently loses the race to bind. `check_alive`
-      now catches it, but the port layout should be per devnet.
-- [ ] Daemon socket, so `devnetr tui` can attach to an already-running devnet
-      and the CLI can exit without killing the nodes.
-- [ ] `logs`, `stop`, `rm`, `restart`, and binary swap on a running node.
+      run at once: the second silently loses the race to bind. The daemon is
+      now the single place that knows what is running, so it should own the
+      allocation.
+- [ ] **Reap orphans on daemon startup.** The daemon owning the processes
+      fixes this going forward, but a `kill -9` of the daemon itself still
+      leaves clients holding ports. Record pids per devnet and sweep at start.
+- [ ] `logs`, `restart`, and binary swap on a running node.
+- [ ] **`validators` is never populated on a node snapshot**, so the TUI shows
+      `0 / 64` on a devnet that is proposing perfectly well.
 - [ ] Populate `recent_slots` and `recent_epochs`; the TUI renders them but the
       observer leaves them empty.
+- [ ] **The daemon forgets devnets when it exits.** State is in memory only, so
+      a restart stops everything and the directories are left behind. Persist
+      enough to re-adopt them.
 
 ## Known gaps
 
@@ -82,3 +95,8 @@
   `teku-keys` form, so teku probably does too, but teku cannot start yet.
 - **devnetr does not dedupe flags against its own.** Passing a flag in `[...]`
   that an adapter already sets appends a second copy.
+- **The daemon serialises every request.** Connections are handled one at a
+  time, which is right for a devnet runner but means a slow `Start` blocks an
+  `ls` behind it for the length of the startup.
+- **A build mismatch warns on every command** until the daemon is restarted,
+  and there is no way to silence it short of restarting.
