@@ -253,22 +253,57 @@ pub fn start(
     Ok(())
 }
 
-/// Watch a node for long enough to catch a client that rejects its own
-/// arguments or cannot bind.
+/// How long a node gets to open its beacon API before the start is called a
+/// failure. Generous, because it is only ever reached when something is wrong.
+const READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The shortest a start can be accepted in, even once the beacon API answers.
 ///
-/// Polled rather than slept once, so a fast failure is reported immediately
-/// while a slow one still gets caught. The window is set by the slowest
-/// starter: lodestar is a Node process that validates its options several
-/// seconds in, well past the point a Rust or Go client would have exited.
+/// The beacon node has a real readiness probe, but the validator client has
+/// none and it is the process most likely to reject its own arguments. A VC
+/// that dies on a bad flag leaves a perfectly healthy beacon node answering,
+/// which is exactly how a broken devnet used to report itself up. With nothing
+/// to poll, the only thing that catches it is still being here when it exits.
+const LIVENESS_FLOOR: std::time::Duration = std::time::Duration::from_secs(3);
+
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const POLL: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Watch nodes until they are serving, or until one of them dies.
+///
+/// This is two jobs at once, and conflating them used to cost a fixed eight
+/// seconds per phase whether or not anything was wrong. Readiness is now
+/// polled and returns the moment every beacon node answers; the watchdog keeps
+/// running underneath it, so a client that rejects its arguments is still
+/// reported immediately rather than surfacing later as a chain that never
+/// progresses.
 fn watch_startup(nodes: &mut [NodeProcesses]) -> anyhow::Result<()> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
-    while std::time::Instant::now() < deadline {
+    let started = std::time::Instant::now();
+    let ready = |node: &NodeProcesses| {
+        dn_daemon::observe::beacon_ready(&node.ctx.beacon_url(), PROBE_TIMEOUT)
+    };
+
+    loop {
         for node in nodes.iter_mut() {
             node.check_alive()?;
         }
-        std::thread::sleep(std::time::Duration::from_millis(250));
+        if started.elapsed() >= LIVENESS_FLOOR && nodes.iter().all(ready) {
+            return Ok(());
+        }
+        if started.elapsed() >= READY_TIMEOUT {
+            let stuck: Vec<&str> = nodes
+                .iter()
+                .filter(|n| !ready(n))
+                .map(|n| n.ctx.node_id.as_str())
+                .collect();
+            anyhow::bail!(
+                "no beacon API after {}s from: {}",
+                READY_TIMEOUT.as_secs(),
+                stuck.join(", ")
+            );
+        }
+        std::thread::sleep(POLL);
     }
-    Ok(())
 }
 
 /// Snapshot a running devnet by polling every node.

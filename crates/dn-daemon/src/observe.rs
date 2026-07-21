@@ -60,6 +60,21 @@ pub fn beacon_status(beacon_url: &str, timeout: Duration) -> anyhow::Result<Beac
     })
 }
 
+/// Whether a beacon node has opened its REST API yet.
+///
+/// `/eth/v1/node/version` is the cheapest endpoint every client serves and it
+/// reads no chain state, so it answers the moment the HTTP server is listening
+/// rather than once the node has caught up. Any failure is "not ready", since
+/// a node that is still binding and a node that is refusing connections are the
+/// same thing to a caller that is about to poll again.
+pub fn beacon_ready(beacon_url: &str, timeout: Duration) -> bool {
+    let Ok(http) = client(timeout) else {
+        return false;
+    };
+    let url = format!("{}/eth/v1/node/version", beacon_url.trim_end_matches('/'));
+    matches!(http.get(&url).send(), Ok(r) if r.status().is_success())
+}
+
 /// Execution head block number and peer count.
 pub fn el_status(rpc_url: &str, timeout: Duration) -> anyhow::Result<(u64, u32)> {
     let http = client(timeout)?;
@@ -218,6 +233,18 @@ mod tests {
             el_rpc_url: String::new(),
             engine_url: String::new(),
         }
+    }
+
+    #[test]
+    fn a_node_that_is_not_listening_is_not_ready() {
+        // Port 1 refuses instantly on loopback, which is the same answer a node
+        // still binding its API gives. Neither may be reported as ready, and
+        // neither may hang the poll loop.
+        assert!(!beacon_ready(
+            "http://127.0.0.1:1",
+            Duration::from_millis(500)
+        ));
+        assert!(!beacon_ready("not a url", Duration::from_millis(500)));
     }
 
     #[test]
