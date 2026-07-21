@@ -19,6 +19,15 @@ use dn_core::{ChainConfig, DevnetArtifacts, NodeContext};
 
 use crate::plan::{self, PlannedNode};
 
+/// What one epoch did, counted once per slot rather than re-derived.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EpochTally {
+    /// Slots of this epoch devnetr has observed the outcome of.
+    pub seen: u32,
+    /// How many of them carried a block.
+    pub proposed: u32,
+}
+
 /// Everything a running devnet needs to keep track of.
 pub struct Devnet {
     pub name: String,
@@ -35,6 +44,14 @@ pub struct Devnet {
     /// Subscription to the fast confirmation rule, once a node is up to
     /// subscribe to. `None` until the devnet starts.
     pub confirmations: Option<crate::confirm::ConfirmationWatcher>,
+    /// Per-epoch proposal tallies, accumulated as slots are first seen.
+    ///
+    /// Deliberately not derived from `slots`. That list is a display window
+    /// with a fixed size, so summarising it made a finished epoch appear to
+    /// lose slots as the window scrolled past it: the same epoch read 9/9,
+    /// then 8/8, then 7/7. An epoch's history does not change once it has
+    /// happened, so it is counted once, when each slot is first recorded.
+    pub epochs: std::collections::BTreeMap<u64, EpochTally>,
     /// Recent slots, oldest first, accumulated across snapshots.
     ///
     /// Kept here rather than rebuilt per snapshot because a slot's outcome
@@ -192,6 +209,7 @@ pub fn create(
             nodes: Vec::new(),
             started_at: crate::observe::now_secs(),
             confirmations: None,
+            epochs: std::collections::BTreeMap::new(),
             slots: Vec::new(),
         },
         binaries,
@@ -378,7 +396,7 @@ pub fn snapshot(devnet: &mut Devnet) -> dn_core::DevnetSnapshot {
         devnet.chain.seconds_per_slot,
     );
     snapshot.recent_epochs = crate::observe::recent_epochs(
-        &snapshot.recent_slots,
+        &devnet.epochs,
         snapshot.justified_epoch,
         snapshot.finalized_epoch,
         devnet.chain.genesis_time,
@@ -389,8 +407,13 @@ pub fn snapshot(devnet: &mut Devnet) -> dn_core::DevnetSnapshot {
 
 /// How many slots of history the daemon keeps per devnet.
 ///
-/// Two epochs, so the epochs table always has a complete one to summarise.
+/// This bounds the slots table only. Epoch tallies are kept separately and for
+/// longer, so scrolling this window never rewrites an epoch's history.
 const HISTORY: u64 = 64;
+
+/// How many epochs of tallies to keep. More than the table shows, so the oldest
+/// visible row is never one that is still filling up from the bottom.
+const EPOCH_HISTORY: usize = 16;
 
 /// Fill in any slots between what is already known and the head.
 ///
@@ -422,9 +445,17 @@ fn record_slots(devnet: &mut Devnet, head: u64, timeout: std::time::Duration) {
             // red row is worse than a short table.
             break;
         };
+        // Counted here, exactly once per slot, because this loop only ever
+        // walks forward. Deriving it later from the slots list is what made a
+        // finished epoch appear to shrink as the window scrolled.
+        let epoch = slot / dn_core::SLOTS_PER_EPOCH;
+        let tally = devnet.epochs.entry(epoch).or_default();
+        tally.seen += 1;
+        tally.proposed += u32::from(info.proposed);
+
         devnet.slots.push(dn_core::SlotRow {
             slot,
-            epoch: slot / dn_core::SLOTS_PER_EPOCH,
+            epoch,
             status: if info.proposed {
                 dn_core::SlotStatus::Proposed
             } else {
@@ -441,6 +472,13 @@ fn record_slots(devnet: &mut Devnet, head: u64, timeout: std::time::Duration) {
 
     let excess = devnet.slots.len().saturating_sub(HISTORY as usize);
     devnet.slots.drain(..excess);
+
+    // Epoch tallies outlive the slot window, so they are trimmed on their own
+    // much longer horizon.
+    while devnet.epochs.len() > EPOCH_HISTORY {
+        let oldest = *devnet.epochs.keys().next().expect("non-empty");
+        devnet.epochs.remove(&oldest);
+    }
 
     // Applied on every pass, not just for new rows: confirmation arrives about
     // a slot after the block, so a row recorded the moment it was proposed is

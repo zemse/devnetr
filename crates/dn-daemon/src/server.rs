@@ -189,6 +189,7 @@ impl Daemon {
             nodes: Vec::new(),
             started_at: crate::observe::now_secs(),
             confirmations: None,
+            epochs: std::collections::BTreeMap::new(),
             slots: Vec::new(),
         };
 

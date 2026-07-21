@@ -232,35 +232,25 @@ pub fn recent_slots(
     rows
 }
 
-/// Summarise the slots table by epoch, newest first.
+/// Build the epochs table from accumulated tallies, newest first.
 ///
-/// An epoch is only counted as complete when every one of its slots is in the
-/// history, so the first row is not reported as having missed the slots that
-/// simply have not happened yet.
+/// Takes tallies rather than the slots table on purpose. The slots table is a
+/// fixed-size display window, so summarising it made a finished epoch appear to
+/// lose slots as the window scrolled past it, reading 9/9, then 8/8, then 7/7
+/// for an epoch whose history had not changed at all. An epoch is counted once,
+/// when each of its slots is first observed.
 pub fn recent_epochs(
-    slots: &[dn_core::SlotRow],
+    tallies: &std::collections::BTreeMap<u64, crate::devnet::EpochTally>,
     justified_epoch: u64,
     finalized_epoch: u64,
     genesis_time: u64,
     seconds_per_slot: u64,
 ) -> Vec<dn_core::EpochRow> {
     let now = now_secs();
-    let mut epochs: Vec<u64> = slots.iter().map(|s| s.epoch).collect();
-    epochs.sort_unstable();
-    epochs.dedup();
-
-    let mut rows: Vec<dn_core::EpochRow> = epochs
+    let mut rows: Vec<dn_core::EpochRow> = tallies
         .iter()
-        .map(|&epoch| {
-            let in_epoch: Vec<&dn_core::SlotRow> =
-                slots.iter().filter(|s| s.epoch == epoch).collect();
-            let proposed = in_epoch
-                .iter()
-                .filter(|s| s.status == dn_core::SlotStatus::Proposed)
-                .count() as u32;
-            let seen = in_epoch.len() as u32;
+        .map(|(&epoch, tally)| {
             let epoch_start = genesis_time + epoch * SLOTS_PER_EPOCH * seconds_per_slot;
-
             dn_core::EpochRow {
                 epoch,
                 age_secs: now.saturating_sub(epoch_start),
@@ -270,13 +260,15 @@ pub fn recent_epochs(
                 // epoch as already final.
                 finalized: finalized_epoch > 0 && epoch <= finalized_epoch,
                 justified: justified_epoch > 0 && epoch <= justified_epoch,
-                proposed,
-                // The slots actually observed, not the 32 an epoch holds, so a
-                // partial epoch reads as 4/4 rather than 4/32 missed.
-                slots: seen,
+                proposed: tally.proposed,
+                // The slots observed, not the 32 an epoch holds, so the epoch
+                // in progress reads 4/4 rather than 4/32 missed.
+                slots: tally.seen,
                 // Proposal rate, which is what devnetr can see without asking
                 // for attestation aggregates.
-                participation_bps: (proposed * 10_000).checked_div(seen).unwrap_or(0),
+                participation_bps: (tally.proposed * 10_000)
+                    .checked_div(tally.seen)
+                    .unwrap_or(0),
             }
         })
         .collect();
@@ -413,13 +405,23 @@ mod tests {
         assert_eq!(rows[0].age_secs, 0);
     }
 
+    /// Build tallies the way `record_slots` does, one slot at a time.
+    fn tally(slots: &[(u64, bool)]) -> std::collections::BTreeMap<u64, crate::devnet::EpochTally> {
+        let mut out = std::collections::BTreeMap::new();
+        for &(slot, proposed) in slots {
+            let e: &mut crate::devnet::EpochTally = out.entry(slot / SLOTS_PER_EPOCH).or_default();
+            e.seen += 1;
+            e.proposed += u32::from(proposed);
+        }
+        out
+    }
+
     /// A partial epoch must not report the slots that have not happened yet as
     /// missed, or a healthy devnet looks like it is failing every proposal.
     #[test]
     fn a_partial_epoch_counts_only_the_slots_observed() {
-        let history: Vec<dn_core::SlotRow> = (1..=4).map(|s| slot_row(s, true)).collect();
-        let slots = recent_slots(&history, 0, 12);
-        let epochs = recent_epochs(&slots, 0, 0, 0, 12);
+        let slots: Vec<(u64, bool)> = (1..=4).map(|s| (s, true)).collect();
+        let epochs = recent_epochs(&tally(&slots), 0, 0, 0, 12);
 
         assert_eq!(epochs.len(), 1);
         assert_eq!(epochs[0].epoch, 0);
@@ -430,24 +432,55 @@ mod tests {
 
     #[test]
     fn a_missed_slot_shows_up_in_the_epoch_summary() {
-        let history = vec![
-            slot_row(1, true),
-            slot_row(2, false),
-            slot_row(3, true),
-            slot_row(4, true),
-        ];
-        let epochs = recent_epochs(&recent_slots(&history, 0, 12), 0, 0, 0, 12);
+        let epochs = recent_epochs(
+            &tally(&[(1, true), (2, false), (3, true), (4, true)]),
+            0,
+            0,
+            0,
+            12,
+        );
         assert_eq!(epochs[0].proposed, 3);
         assert_eq!(epochs[0].slots, 4);
         assert_eq!(epochs[0].participation_bps, 7_500);
+    }
+
+    /// The bug this table was rebuilt for: epoch counts used to be derived from
+    /// the fixed-size slots window, so a finished epoch appeared to lose slots
+    /// as the window scrolled past it, reading 9/9, then 8/8, then 7/7 for an
+    /// epoch whose history had not changed at all. Tallies are accumulated, so
+    /// a past epoch is immutable no matter how far the chain moves on.
+    #[test]
+    fn a_finished_epoch_does_not_shrink_as_the_chain_advances() {
+        let mut tallies = tally(&(1..=31).map(|s| (s, true)).collect::<Vec<_>>());
+        let first = recent_epochs(&tallies, 0, 0, 0, 12);
+        assert_eq!(
+            (first[0].epoch, first[0].proposed, first[0].slots),
+            (0, 31, 31)
+        );
+
+        // Three more epochs go by, far more than the 64-slot slots window.
+        for slot in 32..=127u64 {
+            let e: &mut crate::devnet::EpochTally =
+                tallies.entry(slot / SLOTS_PER_EPOCH).or_default();
+            e.seen += 1;
+            e.proposed += 1;
+        }
+
+        let later = recent_epochs(&tallies, 0, 0, 0, 12);
+        let epoch_0 = later.iter().find(|r| r.epoch == 0).unwrap();
+        assert_eq!(
+            (epoch_0.proposed, epoch_0.slots),
+            (31, 31),
+            "epoch 0 rewrote its own history"
+        );
     }
 
     #[test]
     fn epochs_are_newest_first_and_carry_finality() {
         // Four epochs of history on a chain that has justified epoch 2 and
         // finalized epoch 1, which is the usual one-epoch lag between them.
-        let history: Vec<dn_core::SlotRow> = (1..=127).map(|s| slot_row(s, true)).collect();
-        let epochs = recent_epochs(&recent_slots(&history, 0, 12), 2, 1, 0, 12);
+        let slots: Vec<(u64, bool)> = (1..=127).map(|s| (s, true)).collect();
+        let epochs = recent_epochs(&tally(&slots), 2, 1, 0, 12);
         let by_epoch = |e: u64| epochs.iter().find(|r| r.epoch == e).unwrap();
 
         assert_eq!(epochs.first().unwrap().epoch, 3, "newest first");
@@ -464,8 +497,8 @@ mod tests {
     /// devnet nine slots old must not claim its first epoch is already final.
     #[test]
     fn a_brand_new_devnet_has_finalized_nothing() {
-        let history: Vec<dn_core::SlotRow> = (1..=9).map(|s| slot_row(s, true)).collect();
-        let epochs = recent_epochs(&recent_slots(&history, 0, 12), 0, 0, 0, 12);
+        let slots: Vec<(u64, bool)> = (1..=9).map(|s| (s, true)).collect();
+        let epochs = recent_epochs(&tally(&slots), 0, 0, 0, 12);
         assert!(!epochs[0].finalized, "epoch 0 finalized at genesis");
         assert!(!epochs[0].justified, "epoch 0 justified at genesis");
     }
@@ -473,7 +506,7 @@ mod tests {
     #[test]
     fn an_empty_history_summarises_to_nothing() {
         assert!(recent_slots(&[], 0, 12).is_empty());
-        assert!(recent_epochs(&[], 0, 0, 0, 12).is_empty());
+        assert!(recent_epochs(&Default::default(), 0, 0, 0, 12).is_empty());
     }
 
     /// ePBS moved the execution payload out of the block body, so both shapes
