@@ -142,7 +142,7 @@ fn overview_tables_carry_epochs_and_slots() {
 #[test]
 fn a_crashed_process_is_visibly_distinct_from_a_running_one() {
     let mut state = AppState::new(demo_snapshot());
-    state.on_key(KeyCode::Char('2'));
+    state.on_key(KeyCode::Char('2').into());
     let buffer = draw(&state, WIDE);
     let out = text(&buffer);
 
@@ -165,7 +165,7 @@ fn a_crashed_process_is_visibly_distinct_from_a_running_one() {
 #[test]
 fn the_node_table_lists_every_node_with_its_lag() {
     let mut state = AppState::new(demo_snapshot());
-    state.on_key(KeyCode::Char('2'));
+    state.on_key(KeyCode::Char('2').into());
     let buffer = draw(&state, WIDE);
     let out = text(&buffer);
 
@@ -198,9 +198,9 @@ fn the_node_table_lists_every_node_with_its_lag() {
 #[test]
 fn enter_opens_node_detail_and_esc_returns() {
     let mut state = AppState::new(demo_snapshot());
-    state.on_key(KeyCode::Char('2'));
-    state.on_key(KeyCode::Char('j'));
-    state.on_key(KeyCode::Enter);
+    state.on_key(KeyCode::Char('2').into());
+    state.on_key(KeyCode::Char('j').into());
+    state.on_key(KeyCode::Enter.into());
     assert_eq!(state.screen(), Screen::NodeDetail);
 
     let out = text(&draw(&state, WIDE));
@@ -221,7 +221,7 @@ fn enter_opens_node_detail_and_esc_returns() {
         "client version missing:\n{out}"
     );
 
-    state.on_key(KeyCode::Esc);
+    state.on_key(KeyCode::Esc.into());
     assert_eq!(state.screen(), Screen::Nodes);
     let back = text(&draw(&state, WIDE));
     assert!(back.contains("lighthouse-reth-1") && back.contains("teku-besu-1"));
@@ -230,22 +230,22 @@ fn enter_opens_node_detail_and_esc_returns() {
 #[test]
 fn selection_moves_with_j_and_k_and_clamps() {
     let mut state = AppState::new(demo_snapshot());
-    state.on_key(KeyCode::Char('2'));
+    state.on_key(KeyCode::Char('2').into());
     assert_eq!(state.selected_node().unwrap().node_id, "lighthouse-reth-1");
 
-    state.on_key(KeyCode::Char('k'));
+    state.on_key(KeyCode::Char('k').into());
     assert_eq!(
         state.selected_node().unwrap().node_id,
         "lighthouse-reth-1",
         "k at the top must not wrap to the bottom"
     );
 
-    state.on_key(KeyCode::Down);
-    state.on_key(KeyCode::Char('j'));
+    state.on_key(KeyCode::Down.into());
+    state.on_key(KeyCode::Char('j').into());
     assert_eq!(state.selected_node().unwrap().node_id, "teku-besu-1");
 
     for _ in 0..10 {
-        state.on_key(KeyCode::Char('j'));
+        state.on_key(KeyCode::Char('j').into());
     }
     assert_eq!(
         state.selected_node().unwrap().node_id,
@@ -253,11 +253,11 @@ fn selection_moves_with_j_and_k_and_clamps() {
         "j at the bottom must not wrap to the top"
     );
 
-    state.on_key(KeyCode::Up);
+    state.on_key(KeyCode::Up.into());
     assert_eq!(state.selected_node().unwrap().node_id, "teku-besu-1");
 
     // The detail screen follows the selection.
-    state.on_key(KeyCode::Enter);
+    state.on_key(KeyCode::Enter.into());
     let out = text(&draw(&state, WIDE));
     assert!(out.contains("teku-besu-1"));
 }
@@ -289,7 +289,7 @@ fn every_screen_survives_an_empty_devnet() {
         assert!(!out.is_empty(), "{size:?} rendered nothing");
     }
 
-    state.on_key(KeyCode::Char('2'));
+    state.on_key(KeyCode::Char('2').into());
     let out = text(&draw(&state, WIDE));
     assert!(
         out.contains("no nodes"),
@@ -298,7 +298,7 @@ fn every_screen_survives_an_empty_devnet() {
 
     // Enter cannot open a detail screen with nothing to show, but rendering one
     // anyway must still be safe.
-    state.on_key(KeyCode::Enter);
+    state.on_key(KeyCode::Enter.into());
     let out = text(&draw(&state, WIDE));
     assert!(!out.is_empty());
 }
@@ -307,9 +307,9 @@ fn every_screen_survives_an_empty_devnet() {
 fn the_footer_advertises_the_keys_for_the_current_screen() {
     let mut state = AppState::new(demo_snapshot());
     let overview = text(&draw(&state, WIDE));
-    assert!(overview.contains("q quit"));
+    assert!(overview.contains("q/ctrl-c quit"));
 
-    state.on_key(KeyCode::Char('2'));
+    state.on_key(KeyCode::Char('2').into());
     let nodes = text(&draw(&state, WIDE));
     assert!(nodes.contains("enter detail") && nodes.contains("j/k move"));
 }
@@ -317,8 +317,8 @@ fn the_footer_advertises_the_keys_for_the_current_screen() {
 #[test]
 fn a_refresh_redraws_new_numbers_without_moving_the_cursor() {
     let mut state = AppState::new(demo_snapshot());
-    state.on_key(KeyCode::Char('2'));
-    state.on_key(KeyCode::Char('j'));
+    state.on_key(KeyCode::Char('2').into());
+    state.on_key(KeyCode::Char('j').into());
 
     let mut next = demo_snapshot();
     next.wall_slot = 1_200;
@@ -326,8 +326,44 @@ fn a_refresh_redraws_new_numbers_without_moving_the_cursor() {
     state.update(next);
 
     assert_eq!(state.selected_node().unwrap().node_id, "prysm-geth-1");
-    state.on_key(KeyCode::Char('1'));
+    state.on_key(KeyCode::Char('1').into());
     let out = text(&draw(&state, WIDE));
     assert!(out.contains("1200 / 1199"), "stale slot numbers:\n{out}");
     assert!(out.contains("epoch 37"), "stale epoch:\n{out}");
+}
+
+/// A dead source has to look different from a stalled chain. Both leave the
+/// numbers frozen, but only one of them is devnetr's fault, and without a
+/// banner there is nothing on screen to tell them apart.
+#[test]
+fn a_failed_refresh_is_announced_without_hiding_the_last_good_frame() {
+    let mut state = AppState::new(demo_snapshot());
+    let healthy = text(&draw(&state, WIDE));
+    assert!(!healthy.contains("stale"), "a healthy frame has no banner");
+
+    state.set_error("connection refused".into());
+    let rendered = text(&draw(&state, WIDE));
+
+    assert!(rendered.contains("stale"), "{rendered}");
+    assert!(rendered.contains("connection refused"), "{rendered}");
+    assert!(rendered.contains("1 failed refresh"), "{rendered}");
+    // The data underneath must still be there; the point is stale, not gone.
+    assert!(rendered.contains("recent slots"), "{rendered}");
+}
+
+#[test]
+fn the_banner_pluralises_and_counts_up() {
+    let mut state = AppState::new(demo_snapshot());
+    state.set_error("boom".into());
+    state.set_error("boom".into());
+    let rendered = text(&draw(&state, WIDE));
+    assert!(rendered.contains("2 failed refreshes"), "{rendered}");
+}
+
+#[test]
+fn the_footer_advertises_ctrl_c() {
+    // It is the first thing anyone tries in a full-screen program, so it has
+    // to be both bound and discoverable.
+    let state = AppState::new(demo_snapshot());
+    assert!(text(&draw(&state, WIDE)).contains("ctrl-c"));
 }

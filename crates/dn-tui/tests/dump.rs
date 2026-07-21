@@ -27,8 +27,8 @@ fn dump(state: &dn_tui::AppState, w: u16, h: u16) -> String {
 fn print_screens() {
     let mut state = dn_tui::AppState::new(dn_tui::demo_snapshot());
     println!("===== OVERVIEW =====\n{}", dump(&state, 118, 44));
-    state.on_key(crossterm::event::KeyCode::Char('2'));
+    state.on_key(crossterm::event::KeyCode::Char('2').into());
     println!("\n===== NODES =====\n{}", dump(&state, 118, 20));
-    state.on_key(crossterm::event::KeyCode::Enter);
+    state.on_key(crossterm::event::KeyCode::Enter.into());
     println!("\n===== DETAIL =====\n{}", dump(&state, 118, 30));
 }

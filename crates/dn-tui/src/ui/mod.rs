@@ -30,20 +30,51 @@ pub fn render(frame: &mut Frame, state: &AppState) {
         return;
     }
 
-    let [tabs, body, footer] = Layout::vertical([
+    // The banner only takes a row when there is something wrong, so a healthy
+    // dashboard loses no space to it.
+    let banner_height = u16::from(state.error().is_some());
+    let [tabs, banner, body, footer] = Layout::vertical([
         Constraint::Length(1),
+        Constraint::Length(banner_height),
         Constraint::Min(1),
         Constraint::Length(1),
     ])
     .areas(area);
 
     frame.render_widget(tab_bar(state), tabs);
+    if let Some(message) = state.error() {
+        frame.render_widget(stale_banner(message, state.stale_refreshes()), banner);
+    }
     match state.screen() {
         Screen::Overview => overview::render(frame, body, state),
         Screen::Nodes => nodes::render(frame, body, state),
         Screen::NodeDetail => detail::render(frame, body, state),
     }
     frame.render_widget(key_hints(state.screen()), footer);
+}
+
+/// Say that what is on screen is no longer live, and why.
+///
+/// Without this a daemon that stopped answering leaves a frozen frame that
+/// looks exactly like a devnet whose chain has stalled, which are two very
+/// different problems to be debugging.
+fn stale_banner(message: &str, missed: u32) -> Paragraph<'static> {
+    Paragraph::new(Line::from(vec![
+        Span::styled(
+            " stale ",
+            Style::default()
+                .fg(f::BAD)
+                .add_modifier(Modifier::BOLD | Modifier::REVERSED),
+        ),
+        Span::styled(
+            format!(
+                " {missed} failed refresh{} · ",
+                if missed == 1 { "" } else { "es" }
+            ),
+            f::muted_style(),
+        ),
+        Span::styled(message.to_string(), Style::default().fg(f::BAD)),
+    ]))
 }
 
 fn tab_bar(state: &AppState) -> Paragraph<'static> {
@@ -76,19 +107,19 @@ fn tab_bar(state: &AppState) -> Paragraph<'static> {
 
 fn key_hints(screen: Screen) -> Paragraph<'static> {
     let keys: &[(&str, &str)] = match screen {
-        Screen::Overview => &[("1/2/tab", "screens"), ("q", "quit")],
+        Screen::Overview => &[("1/2/tab", "screens"), ("q/ctrl-c", "quit")],
         Screen::Nodes => &[
             ("1/2/tab", "screens"),
             ("j/k", "move"),
             ("enter", "detail"),
             ("esc", "back"),
-            ("q", "quit"),
+            ("q/ctrl-c", "quit"),
         ],
         Screen::NodeDetail => &[
             ("j/k", "node"),
             ("esc", "back"),
             ("tab", "overview"),
-            ("q", "quit"),
+            ("q/ctrl-c", "quit"),
         ],
     };
     let mut spans = Vec::with_capacity(keys.len() * 3);

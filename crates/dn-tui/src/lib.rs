@@ -71,14 +71,22 @@ where
             if let Event::Key(key) = event::read()? {
                 // Windows reports press and release; acting on both would move
                 // the selection twice per keystroke.
-                if key.kind == KeyEventKind::Press && state.on_key(key.code) == Action::Quit {
+                if key.kind == KeyEventKind::Press && state.on_key(key) == Action::Quit {
                     return Ok(());
                 }
             }
         }
 
         if last_refresh.elapsed() >= REFRESH {
-            state.update(poll()?);
+            // A failed refresh is reported in the frame rather than ending the
+            // session. The source is a daemon over a socket now, so a single
+            // slow or dropped poll is an ordinary event, and tearing the
+            // dashboard down for one would be worse than showing stale data
+            // clearly labelled as stale.
+            match poll() {
+                Ok(snapshot) => state.update(snapshot),
+                Err(e) => state.set_error(format!("{e:#}")),
+            }
             last_refresh = Instant::now();
         }
     }
