@@ -29,6 +29,9 @@
 - [x] **Every host client started at least once**: lighthouse, lodestar, prysm
       and grandine on the consensus side; geth, reth, erigon and ethrex on the
       execution side.
+- [x] **The Gloas/Amsterdam fork transition**, which nothing reached before,
+      since the fork used to be scheduled at genesis where the chain could not
+      start. Crossing it exposed the missing EIP-8282 builder predeploys.
 - [x] **All three spec forms in one devnet.** `lighthouse:geth:2`,
       `../consensus/grandine:../execution/ethrex` and
       `prysm[--min-sync-peers 0]:erigon` together: four nodes, six clients, all
