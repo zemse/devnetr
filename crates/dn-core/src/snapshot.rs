@@ -230,7 +230,7 @@ impl DevnetSnapshot {
 
     /// The fork the chain is currently on.
     pub fn active_fork(&self) -> Option<&ForkStatus> {
-        self.forks.iter().filter(|f| f.active).next_back()
+        self.forks.iter().rfind(|f| f.active)
     }
 }
 
