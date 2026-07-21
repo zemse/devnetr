@@ -25,6 +25,32 @@ pub struct NodeProcesses {
 }
 
 impl NodeProcesses {
+    /// Fail if any of this node's processes has already exited.
+    ///
+    /// A client that dies on a bad flag or a taken port does so within a second
+    /// of exec, long before anything queries it. Without this the devnet
+    /// reports itself up, and the first symptom is a chain that never
+    /// progresses, or worse, a surviving process from an earlier run answering
+    /// on the same port.
+    pub fn check_alive(&mut self) -> anyhow::Result<()> {
+        let named: [(&str, Option<&mut Process>); 3] = [
+            ("el", Some(&mut self.el)),
+            ("cl", Some(&mut self.cl)),
+            ("vc", self.vc.as_mut()),
+        ];
+        for (label, proc) in named {
+            let Some(proc) = proc else { continue };
+            if proc.poll() == dn_core::ProcessState::Crashed {
+                let tail = proc.log_tail(12).join("\n");
+                anyhow::bail!(
+                    "{}: the {label} process exited immediately\n{tail}",
+                    self.ctx.node_id
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Poll every process, so crashed ones stop reporting as running.
     pub fn poll(&mut self) {
         self.el.poll();
@@ -264,6 +290,7 @@ mod tests {
             bootnodes: vec![],
             verbosity: 3,
             validators: true,
+            fee_recipient: "0x8943545177806ED17B9F23F0a21ee5948eCaa776".into(),
             extra_args: vec![],
         };
         NodeContext {

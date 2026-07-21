@@ -17,11 +17,16 @@ pub struct PlannedNode {
 ///
 /// Bootnodes are left empty: they are only knowable once the first node is up
 /// and has published its enode/ENR, so the supervisor fills them in.
+///
+/// `assignments` says which slice of the validator set each node owns. It is
+/// empty on the first pass, since node ids have to exist before the set can be
+/// split; the second pass, after genesis, has the real ranges.
 pub fn plan(
     name: &str,
     pairs: &[ResolvedPair],
     cfg: &ChainConfig,
     artifacts: DevnetArtifacts,
+    assignments: &[dn_genesis::NodeValidators],
 ) -> anyhow::Result<Vec<PlannedNode>> {
     let mut nodes = Vec::new();
     let mut index: u16 = 0;
@@ -93,6 +98,7 @@ pub fn plan(
                 bootnodes: vec![],
                 verbosity: 3,
                 validators: true,
+                fee_recipient: cfg.fee_recipient.clone(),
                 extra_args: pair.cl.flags.clone(),
             };
 
@@ -107,6 +113,12 @@ pub fn plan(
                 keys_dir: keys_dir_for(pair.cl.client, &artifacts.validators_dir.join(&node_id)),
                 secrets_dir: artifacts.validators_dir.join(&node_id).join("secrets"),
                 keys_password_file: artifacts.validators_dir.join("password.txt"),
+                mnemonic: cfg.mnemonic.clone(),
+                validator_range: assignments
+                    .iter()
+                    .find(|a| a.node_id == node_id)
+                    .map(|a| a.range()),
+                fee_recipient: cfg.fee_recipient.clone(),
                 verbosity: 3,
                 // Flags given to the consensus side apply to the beacon node,
                 // not the validator client; they are different CLIs.
@@ -128,7 +140,6 @@ pub fn plan(
         }
     }
 
-    let _ = cfg;
     Ok(nodes)
 }
 
@@ -182,7 +193,7 @@ mod tests {
     fn plan_from(tokens: &[&str]) -> Vec<PlannedNode> {
         let specs = parse_specs(tokens).unwrap();
         let resolved = resolve_all(&specs, None, false).unwrap();
-        plan("t1", &resolved, &ChainConfig::default(), artifacts()).unwrap()
+        plan("t1", &resolved, &ChainConfig::default(), artifacts(), &[]).unwrap()
     }
 
     #[test]
@@ -306,7 +317,7 @@ mod tests {
     fn refuses_to_plan_past_the_port_range() {
         let specs = parse_specs([format!("lighthouse:geth:{}", u16::MAX)]).unwrap();
         let resolved = resolve_all(&specs, None, false).unwrap();
-        let err = plan("big", &resolved, &ChainConfig::default(), artifacts()).unwrap_err();
+        let err = plan("big", &resolved, &ChainConfig::default(), artifacts(), &[]).unwrap_err();
         assert!(err.to_string().contains("port range"), "{err}");
     }
 }

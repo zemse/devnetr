@@ -25,6 +25,10 @@ impl ElAdapter for RethAdapter {
     }
 
     fn build_command(&self) -> (&'static str, Vec<String>) {
+        // reth's default features include `jit`, which pulls in `revmc-llvm`
+        // and fails the build outright on any machine without a matching
+        // system LLVM. The devnet does not need the JIT, so the default set is
+        // respelled without it rather than making LLVM a prerequisite.
         (
             "cargo",
             vec![
@@ -32,6 +36,20 @@ impl ElAdapter for RethAdapter {
                 "--release".into(),
                 "--bin".into(),
                 "reth".into(),
+                "--no-default-features".into(),
+                "--features".into(),
+                [
+                    "jemalloc",
+                    "otlp",
+                    "otlp-logs",
+                    "reth-revm/portable",
+                    "js-tracer",
+                    "keccak-cache-global",
+                    "asm-keccak",
+                    "gmp",
+                    "min-trace-logs",
+                ]
+                .join(","),
             ],
         )
     }

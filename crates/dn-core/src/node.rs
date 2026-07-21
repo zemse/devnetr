@@ -99,6 +99,10 @@ pub struct ClContext {
     pub verbosity: u8,
     /// Whether this node runs validators. A follower node syncs only.
     pub validators: bool,
+    /// Where this node's block rewards go. Needed by the clients that run
+    /// their validators inside the beacon node.
+    #[serde(default)]
+    pub fee_recipient: String,
     #[serde(default)]
     pub extra_args: Vec<String>,
 }
@@ -124,6 +128,20 @@ pub struct VcContext {
     pub secrets_dir: PathBuf,
     /// Single password file protecting every keystore.
     pub keys_password_file: PathBuf,
+    /// The mnemonic every validator key on this devnet derives from.
+    ///
+    /// Carried because some clients can derive their keys directly and skip
+    /// keystores entirely, which sidesteps `eth2-val-tools` randomising a
+    /// password per keystore.
+    #[serde(default)]
+    pub mnemonic: String,
+    /// This node's slice of the validator set, as `[start, end)` indices into
+    /// the mnemonic, matching the keystores written for it.
+    #[serde(default)]
+    pub validator_range: Option<(u64, u64)>,
+    /// Where this node's block rewards go.
+    #[serde(default)]
+    pub fee_recipient: String,
     pub verbosity: u8,
     #[serde(default)]
     pub extra_args: Vec<String>,

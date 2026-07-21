@@ -51,6 +51,7 @@ mod tests {
             bootnodes: vec![],
             verbosity: 3,
             validators: true,
+            fee_recipient: "0x8943545177806ED17B9F23F0a21ee5948eCaa776".into(),
             extra_args: vec![],
         }
     }
@@ -67,6 +68,9 @@ mod tests {
             keys_dir: PathBuf::from("/tmp/dn/devnets/t1/validators/n0/keys"),
             secrets_dir: PathBuf::from("/tmp/dn/devnets/t1/validators/n0/secrets"),
             keys_password_file: PathBuf::from("/tmp/dn/devnets/t1/validators/password.txt"),
+            mnemonic: "test test test".into(),
+            validator_range: Some((0, 32)),
+            fee_recipient: "0x8943545177806ED17B9F23F0a21ee5948eCaa776".into(),
             verbosity: 3,
             extra_args: vec![],
         }
@@ -201,10 +205,13 @@ mod tests {
                 argv.contains(&c.beacon_url),
                 "{client}: no beacon url in {argv}"
             );
-            assert!(
-                argv.contains(&c.keys_dir.display().to_string()),
-                "{client}: no keys dir in {argv}"
-            );
+            // Either the client is pointed at its keystores, or it derives the
+            // same keys from the mnemonic itself. Both are "knows which
+            // validators it signs for"; neither being present means it starts
+            // and does nothing.
+            let keys = argv.contains(&c.keys_dir.display().to_string());
+            let derived = argv.contains(&c.mnemonic) && argv.contains("mnemonicIndexes");
+            assert!(keys || derived, "{client}: no keys and no mnemonic in {argv}");
         }
     }
 

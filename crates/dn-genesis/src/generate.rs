@@ -41,15 +41,23 @@ pub struct NodeValidators {
     /// Matches `NodeContext::node_id`, since the keystore directory is looked
     /// up by that name.
     pub node_id: String,
+    /// First validator index this node owns.
+    pub start: u64,
     pub count: u64,
 }
 
 impl NodeValidators {
-    pub fn new(node_id: impl Into<String>, count: u64) -> Self {
+    pub fn new(node_id: impl Into<String>, start: u64, count: u64) -> Self {
         NodeValidators {
             node_id: node_id.into(),
+            start,
             count,
         }
+    }
+
+    /// The half-open index range `[start, end)` this node signs for.
+    pub fn range(&self) -> (u64, u64) {
+        (self.start, self.start + self.count)
     }
 }
 
@@ -119,6 +127,11 @@ pub fn generate(
     let cl_config_path = dir.join("config.yaml");
     cl_config::write(cfg, &cl_config_path)?;
 
+    // Lighthouse reads the whole devnet directory as a testnet dir and refuses
+    // to open one without this file, even though the deposit contract is part
+    // of genesis here and there is no deployment block to record.
+    std::fs::write(dir.join("deposit_contract_block.txt"), "0\n")?;
+
     let jwt_path = dir.join("jwtsecret");
     jwt::write(&jwt_path)?;
 
@@ -151,6 +164,16 @@ pub fn generate(
         chain_id: cfg.chain_id,
         dir: dir.to_path_buf(),
     })
+}
+
+/// Read back the accounts [`generate`] prefunded.
+///
+/// Lets the caller point block rewards at an account this devnet's own mnemonic
+/// holds the key for, instead of a hardcoded address that goes stale the moment
+/// the mnemonic changes.
+pub fn prefunded_accounts(dir: &Path) -> anyhow::Result<Vec<PrefundedAccount>> {
+    let raw = std::fs::read(dir.join("prefunded_accounts.json"))?;
+    Ok(serde_json::from_slice(&raw)?)
 }
 
 /// An EL account derived from the devnet mnemonic.
@@ -211,9 +234,20 @@ fn write_keystores(
     std::fs::create_dir_all(validators_dir)?;
     std::fs::write(validators_dir.join("password.txt"), KEYSTORE_PASSWORD)?;
 
-    let mut start = 0u64;
+    let mut expected = 0u64;
     for node in nodes {
-        let end = start + node.count;
+        let (start, end) = node.range();
+        // The beacon state is built from indices 0..validator_count in order,
+        // so a gap or an overlap here means some keys are in genesis with
+        // nobody signing for them, or two nodes signing for the same key.
+        if start != expected {
+            anyhow::bail!(
+                "validator ranges are not contiguous: '{}' starts at {start} but the \
+                 previous node ended at {expected}",
+                node.node_id
+            );
+        }
+        expected = end;
         let out = validators_dir.join(&node.node_id);
         // eth2-val-tools refuses to write into a directory that exists, and a
         // regenerated devnet reuses the same paths.
@@ -237,8 +271,6 @@ fn write_keystores(
             .arg("--prysm-pass")
             .arg(KEYSTORE_PASSWORD);
         run(&mut cmd)?;
-
-        start = end;
     }
     Ok(())
 }
@@ -343,8 +375,8 @@ mod tests {
 
     fn nodes() -> Vec<NodeValidators> {
         vec![
-            NodeValidators::new("lighthouse-geth-1", 32),
-            NodeValidators::new("prysm-reth-1", 32),
+            NodeValidators::new("lighthouse-geth-1", 0, 32),
+            NodeValidators::new("prysm-reth-1", 32, 32),
         ]
     }
 
@@ -664,6 +696,8 @@ printf 'ssz' > "$out"
         assert!(artifacts.el_genesis.is_file());
         assert!(artifacts.cl_config.is_file());
         assert!(artifacts.jwt_secret.is_file());
+        // Lighthouse will not open the testnet dir without this.
+        assert!(dir.join("deposit_contract_block.txt").is_file());
         for node in &nodes {
             assert!(node_keys_dir(&artifacts.validators_dir, &node.node_id).is_dir());
             assert!(node_secrets_dir(&artifacts.validators_dir, &node.node_id).is_dir());

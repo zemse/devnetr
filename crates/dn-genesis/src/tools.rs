@@ -37,7 +37,11 @@ impl Tool {
     /// The Go module path `go install` takes.
     pub fn module(&self) -> &'static str {
         match self {
-            Tool::BeaconGenesis => "github.com/ethpandaops/eth-beacon-genesis@latest",
+            // The module root holds no main package; the command lives under
+            // `cmd/`, and `go install` on the root fails outright.
+            Tool::BeaconGenesis => {
+                "github.com/ethpandaops/eth-beacon-genesis/cmd/eth-genesis-state-generator@latest"
+            }
             Tool::ValTools => "github.com/protolambda/eth2-val-tools@latest",
             Tool::Hdwallet => "github.com/miguelmota/go-ethereum-hdwallet/cmd/geth-hdwallet@latest",
         }

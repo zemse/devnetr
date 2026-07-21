@@ -81,12 +81,15 @@ pub fn validator_split(nodes: &[PlannedNode], total: u64) -> Vec<dn_genesis::Nod
     let each = total / validating.len() as u64;
     let remainder = total % validating.len() as u64;
 
+    let mut start = 0;
     validating
         .iter()
         .enumerate()
         .map(|(i, n)| {
             let count = if i == 0 { each + remainder } else { each };
-            dn_genesis::NodeValidators::new(&n.ctx.node_id, count)
+            let node = dn_genesis::NodeValidators::new(&n.ctx.node_id, start, count);
+            start += count;
+            node
         })
         .collect()
 }
@@ -113,7 +116,7 @@ pub fn create(
     // Plan against a placeholder so the node ids exist, since the validator
     // split is keyed by node id and genesis needs it.
     let placeholder = artifacts_in(&dir, base.chain_id);
-    let planned = plan::plan(name, pairs, base, placeholder)?;
+    let planned = plan::plan(name, pairs, base, placeholder, &[])?;
 
     let blocked = unsupported_container_nodes(&planned);
     if !blocked.is_empty() {
@@ -124,12 +127,19 @@ pub fn create(
     }
 
     let split = validator_split(&planned, base.validator_count);
-    let chain = dn_genesis::resolve_chain(base, &split);
+    let mut chain = dn_genesis::resolve_chain(base, &split);
     let artifacts = dn_genesis::generate(&chain, &dir, &split)?;
+
+    // Point block rewards at an account derived from this devnet's mnemonic,
+    // rather than trusting the default to match a mnemonic that may have been
+    // overridden.
+    if let Some(first) = dn_genesis::generate::prefunded_accounts(&dir)?.first() {
+        chain.fee_recipient = first.address.clone();
+    }
 
     // Re-plan against the real artifacts, so every context points at the files
     // that now exist rather than the placeholder paths.
-    let planned = plan::plan(name, pairs, &chain, artifacts.clone())?;
+    let planned = plan::plan(name, pairs, &chain, artifacts.clone(), &split)?;
 
     Ok((
         Devnet {
@@ -190,6 +200,8 @@ pub fn start(
     if let Some(vc) = nodes[0].vc.as_mut() {
         vc.start()?;
     }
+    settle();
+    nodes[0].check_alive()?;
 
     if nodes.len() > 1 {
         let addrs = dn_daemon::discover::wait_for_addresses(
@@ -207,10 +219,20 @@ pub fn start(
                 vc.start()?;
             }
         }
+        settle();
+        for node in nodes.iter_mut().skip(1) {
+            node.check_alive()?;
+        }
     }
 
     devnet.nodes = nodes;
     Ok(())
+}
+
+/// Long enough for a client that is going to reject its own arguments or fail
+/// to bind to have done so, and short enough not to be felt.
+fn settle() {
+    std::thread::sleep(std::time::Duration::from_millis(1500));
 }
 
 /// Snapshot a running devnet by polling every node.
@@ -256,7 +278,7 @@ mod tests {
         let specs = parse_specs(tokens).unwrap();
         let resolved = dn_adapters::resolve_all(&specs, None, false).unwrap();
         let artifacts = artifacts_in(Path::new("/tmp/dn/devnets/t1"), 1);
-        plan::plan("t1", &resolved, &ChainConfig::default(), artifacts).unwrap()
+        plan::plan("t1", &resolved, &ChainConfig::default(), artifacts, &[]).unwrap()
     }
 
     #[test]

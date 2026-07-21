@@ -86,11 +86,17 @@ impl ClAdapter for LighthouseAdapter {
     fn validator_argv(&self, ctx: &VcContext) -> Option<Vec<String>> {
         let mut argv = vec![
             "validator_client".into(),
-            format!("--datadir={}", ctx.data_dir.display()),
+            // No `--datadir`: lighthouse rejects it alongside `--validators-dir`,
+            // which is where it also keeps the slashing protection database and
+            // `validator_definitions.yml`. That directory is per node, so the
+            // state still lands somewhere private to this node.
             format!("--testnet-dir={}", ctx.artifacts.dir.display()),
             format!("--beacon-nodes={}", ctx.beacon_url),
             format!("--validators-dir={}", ctx.keys_dir.display()),
             format!("--secrets-dir={}", ctx.secrets_dir.display()),
+            // Lighthouse refuses to start if any loaded validator has no fee
+            // recipient, so this is required rather than cosmetic.
+            format!("--suggested-fee-recipient={}", ctx.fee_recipient),
             format!(
                 "--debug-level={}",
                 log_level(ctx.verbosity, ["error", "warn", "info", "debug", "trace"])

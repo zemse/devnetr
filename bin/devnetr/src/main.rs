@@ -161,7 +161,7 @@ fn cmd_plan(
     }
 
     let dir = paths::devnet_dir(name);
-    let nodes = plan::plan(name, &pairs, &cfg, up::artifacts_in(&dir, cfg.chain_id))?;
+    let nodes = plan::plan(name, &pairs, &cfg, up::artifacts_in(&dir, cfg.chain_id), &[])?;
     println!(
         "devnet    {name}  chain {}  {} node(s)  gloas@epoch {}",
         cfg.chain_id,

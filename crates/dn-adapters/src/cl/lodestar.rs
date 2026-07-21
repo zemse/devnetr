@@ -81,18 +81,35 @@ impl ClAdapter for LodestarAdapter {
             format!("--dataDir={}", ctx.data_dir.display()),
             format!("--paramsFile={}", ctx.artifacts.cl_config.display()),
             format!("--beaconNodes={}", ctx.beacon_url),
-            format!("--importKeystores={}", ctx.keys_dir.display()),
-            format!(
-                "--importKeystoresPassword={}",
-                ctx.keys_password_file.display()
-            ),
+        ];
+
+        // `--importKeystores` decrypts every keystore with a single password,
+        // but `eth2-val-tools` randomises one per keystore, so lodestar can
+        // only open them if it derives the keys itself. `--mnemonicIndexes`
+        // takes an inclusive range, hence `end - 1`.
+        match ctx.validator_range {
+            Some((start, end)) if end > start => {
+                argv.push(format!("--fromMnemonic={}", ctx.mnemonic));
+                argv.push(format!("--mnemonicIndexes={start}..{}", end - 1));
+            }
+            _ => {
+                argv.push(format!("--importKeystores={}", ctx.keys_dir.display()));
+                argv.push(format!(
+                    "--importKeystoresPassword={}",
+                    ctx.keys_password_file.display()
+                ));
+            }
+        }
+
+        argv.extend([
+            format!("--suggestedFeeRecipient={}", ctx.fee_recipient),
             format!(
                 "--logLevel={}",
                 log_level(ctx.verbosity, ["error", "warn", "info", "debug", "trace"])
             ),
             "--metrics".into(),
             format!("--metrics.port={}", ctx.ports.vc_metrics),
-        ];
+        ]);
         argv.extend(ctx.extra_args.iter().cloned());
         Some(argv)
     }
@@ -111,6 +128,29 @@ mod tests {
         assert!(argv.contains("--dataDir="), "{argv}");
         assert!(argv.contains("--genesisStateFile="), "{argv}");
         assert!(argv.contains("--paramsFile="), "{argv}");
+    }
+
+    /// `--mnemonicIndexes` is inclusive at both ends while the assignment is
+    /// half-open, so passing the range through unconverted would hand this node
+    /// one validator that belongs to the next one, and both would sign for it.
+    #[test]
+    fn the_mnemonic_range_is_converted_to_lodestars_inclusive_form() {
+        let mut c = crate::cl::tests::vc_ctx(ClClient::Lodestar);
+        c.validator_range = Some((32, 64));
+        let argv = LodestarAdapter.validator_argv(&c).unwrap().join(" ");
+        assert!(argv.contains("--mnemonicIndexes=32..63"), "{argv}");
+        assert!(!argv.contains("--importKeystores"), "{argv}");
+    }
+
+    /// Without a range there is nothing to derive, so it has to fall back
+    /// rather than ask lodestar to validate with an empty set.
+    #[test]
+    fn no_range_falls_back_to_keystores() {
+        let mut c = crate::cl::tests::vc_ctx(ClClient::Lodestar);
+        c.validator_range = None;
+        let argv = LodestarAdapter.validator_argv(&c).unwrap().join(" ");
+        assert!(argv.contains("--importKeystores="), "{argv}");
+        assert!(!argv.contains("--fromMnemonic"), "{argv}");
     }
 
     #[test]

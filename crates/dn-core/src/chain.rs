@@ -68,6 +68,15 @@ pub struct ChainConfig {
     pub gloas_fork_epoch: u64,
     /// Mnemonic the validator keys and prefunded accounts derive from.
     pub mnemonic: String,
+    /// Where block rewards go.
+    ///
+    /// Lighthouse refuses to start a validator client without one, so this is
+    /// not optional in practice. It defaults to the first account derived from
+    /// [`DEFAULT_MNEMONIC`], and `devnetr` overwrites it after genesis with the
+    /// real first prefunded account, so the fees always land somewhere the
+    /// devnet's own mnemonic holds the key for.
+    #[serde(default = "default_fee_recipient")]
+    pub fee_recipient: String,
     pub deposit_contract_address: String,
 }
 
@@ -99,9 +108,16 @@ impl Default for ChainConfig {
             validator_count: 64,
             gloas_fork_epoch: 0,
             mnemonic: DEFAULT_MNEMONIC.to_string(),
+            fee_recipient: default_fee_recipient(),
             deposit_contract_address: "0x00000000219ab540356cBB839Cbe05303d7705Fa".to_string(),
         }
     }
+}
+
+/// The first account derived from [`DEFAULT_MNEMONIC`] at `m/44'/60'/0'/0/0`,
+/// which is also the address every ethpandaops devnet prefunds first.
+fn default_fee_recipient() -> String {
+    "0x8943545177806ED17B9F23F0a21ee5948eCaa776".to_string()
 }
 
 /// The test mnemonic ethpandaops uses for devnet validators and prefunded
