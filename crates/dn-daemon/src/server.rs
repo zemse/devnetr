@@ -36,6 +36,13 @@ pub struct Daemon {
     /// that path the moment someone rebuilds.
     build: dn_core::BuildInfo,
     devnets: Mutex<HashMap<String, Devnet>>,
+    /// Names with a start in flight.
+    ///
+    /// Starting happens outside the devnets lock, since it takes seconds and
+    /// holding the map would stall every `ls` for the duration. That leaves a
+    /// window where two `up`s for the same name both see it absent and both
+    /// spawn clients onto the same ports, so the name is reserved here first.
+    starting: Mutex<std::collections::HashSet<String>>,
     /// Set by a `Shutdown` request; the accept loop reads it between
     /// connections.
     stopping: AtomicBool,
@@ -47,6 +54,7 @@ impl Daemon {
             started_at: crate::observe::now_secs(),
             build: dn_core::BuildInfo::current(),
             devnets: Mutex::new(HashMap::new()),
+            starting: Mutex::new(std::collections::HashSet::new()),
             stopping: AtomicBool::new(false),
         }
     }
@@ -152,12 +160,24 @@ impl Daemon {
         nodes: &[NodeContext],
         binaries: &HashMap<String, PathBuf>,
     ) -> anyhow::Result<()> {
+        // Reserve the name before releasing either lock, so a second `up` for
+        // the same name loses here rather than halfway through binding ports.
         {
             let devnets = self.devnets.lock().unwrap();
+            let mut starting = self.starting.lock().unwrap();
             if devnets.contains_key(name) {
                 anyhow::bail!("devnet '{name}' is already running");
             }
+            if !starting.insert(name.to_string()) {
+                anyhow::bail!("devnet '{name}' is already starting");
+            }
         }
+        // Released on every path out of this function, including the error one,
+        // or a failed start would block the name until the daemon restarted.
+        let _reservation = Reservation {
+            daemon: self,
+            name: name.to_string(),
+        };
 
         let mut devnet = Devnet {
             name: name.to_string(),
@@ -168,6 +188,7 @@ impl Daemon {
             ),
             nodes: Vec::new(),
             started_at: crate::observe::now_secs(),
+            slots: Vec::new(),
         };
 
         // Started outside the lock: this takes seconds, and holding the map
@@ -220,6 +241,18 @@ impl Default for Daemon {
     }
 }
 
+/// Holds a devnet name reserved for the length of a start.
+struct Reservation<'a> {
+    daemon: &'a Daemon,
+    name: String,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.daemon.starting.lock().unwrap().remove(&self.name);
+    }
+}
+
 /// Serve one connection to completion.
 ///
 /// The handshake comes first and is answered whatever the verdict, so a client
@@ -250,6 +283,15 @@ pub fn serve_connection(daemon: &Daemon, stream: UnixStream) -> anyhow::Result<(
         };
         let response = daemon.handle(request);
         conn.send(&response)?;
+
+        // The accept loop is parked in `accept()` and cannot see the flag on
+        // its own. Waking it after the reply is flushed, rather than inside the
+        // handler, keeps the daemon alive long enough for the client to read
+        // the acknowledgement it is waiting on.
+        if daemon.is_stopping() {
+            UnixStream::connect(ipc::socket_path()).ok();
+            return Ok(());
+        }
     }
 }
 
@@ -288,21 +330,17 @@ pub fn run(daemon: Arc<Daemon>, listener: UnixListener) -> anyhow::Result<()> {
         }
         let Ok(stream) = stream else { continue };
         let handler = Arc::clone(&daemon);
-        // Joined rather than detached. Connections are short, one command each,
-        // and serialising them means a `stop` cannot race an `ls` reading the
-        // same map. Concurrency here would buy nothing a devnet runner needs.
-        let joined = std::thread::spawn(move || {
+        // Detached, emphatically. Joining here looks harmless because most
+        // connections are one command long, but the dashboard holds a single
+        // connection open for its entire life and issues a request per frame.
+        // Joining meant an attached TUI locked out every other command until
+        // it was closed: `devnetr ls` just sat there and eventually timed out.
+        // Shared state is behind a mutex, so concurrent handlers are fine.
+        std::thread::spawn(move || {
             if let Err(e) = serve_connection(&handler, stream) {
                 tracing::warn!("connection failed: {e:#}");
             }
         });
-        joined.join().ok();
-
-        // A shutdown arrives on its own connection, so the flag only becomes
-        // visible once that connection has been served.
-        if daemon.is_stopping() {
-            break;
-        }
     }
     daemon.stop_all();
     // Dropped first, so nothing can connect between unlinking and closing.
