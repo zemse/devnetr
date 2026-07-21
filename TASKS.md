@@ -25,7 +25,15 @@
 - [x] `cargo test -p dn-genesis -- --ignored` against the real Go tools.
 - [x] **Two nodes, two client pairs.** `devnetr lighthouse:reth lodestar:geth`
       peered via bootnode discovery, both beacon nodes on the same head root,
-      reth and geth both following it.
+      reth and geth both following it. Finalized epoch 2.
+- [x] **Every host client started at least once**: lighthouse, lodestar, prysm
+      and grandine on the consensus side; geth, reth, erigon and ethrex on the
+      execution side.
+- [x] **All three spec forms in one devnet.** `lighthouse:geth:2`,
+      `../consensus/grandine:../execution/ethrex` and
+      `prysm[--min-sync-peers 0]:erigon` together: four nodes, six clients, all
+      four beacon nodes on the same head root, all four execution clients at
+      the same height.
 
 ## Next
 
@@ -61,3 +69,13 @@
   benchmarking the JIT has to build reth by hand.
 - **lodestar needs node and a pinned pnpm**, which `doctor --fix` installs
   under `$DN_HOME/tools/node` rather than touching the machine's pnpm.
+- **geth and erigon derive different genesis hashes** from the same
+  `genesis.json` when Amsterdam is active at genesis: erigon puts the EIP-7928
+  block access list hash in the genesis header and geth does not. Worked around
+  by defaulting the fork to epoch 1, but one of them is wrong and it is worth
+  reporting upstream.
+- **teku's keystore layout is untested.** The planner hands it `keys/` and
+  `secrets/`, the nested lighthouse layout. grandine turned out to want the flat
+  `teku-keys` form, so teku probably does too, but teku cannot start yet.
+- **devnetr does not dedupe flags against its own.** Passing a flag in `[...]`
+  that an adapter already sets appends a second copy.
