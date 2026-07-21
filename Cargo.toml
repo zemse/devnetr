@@ -6,7 +6,7 @@ members = [
     "crates/dn-genesis",
     "crates/dn-daemon",
     "crates/dn-tui",
-    "bin/dn",
+    "bin/devnetr",
 ]
 
 [workspace.package]

@@ -1,31 +1,37 @@
-//! `dn` — devnetr, a devnet runner for mainnet-Ethereum clients.
+//! `devnetr` — run Ethereum devnets from local client binaries.
 
 use clap::{Parser, Subcommand};
 
-use dn_core::{paths, ChainConfig, DevnetArtifacts, UpstreamDevnet};
+use dn_core::{paths, ChainConfig, UpstreamDevnet};
 
 mod plan;
+mod up;
 
 #[derive(Parser)]
 #[command(
-    name = "dn",
+    name = "devnetr",
     version,
-    about = "Run Ethereum devnets from local client binaries"
+    about = "Run Ethereum devnets from local client binaries",
+    // Bare `devnetr <specs>` starts a devnet; bare `devnetr` opens the TUI.
+    args_conflicts_with_subcommands = true
 )]
 struct Cli {
+    /// Spec tokens, e.g. `lighthouse:reth lighthouse:geth:2`.
+    specs: Vec<String>,
+
+    /// Devnet name.
+    #[arg(long, short, global = true, default_value = "t1")]
+    name: String,
+
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Show the nodes, ports and argv a devnet spec would produce.
+    /// Show the nodes, ports and argv a spec would produce, without starting.
     Plan {
-        /// Spec tokens, e.g. `lighthouse:reth:2 prysm:geth`.
         specs: Vec<String>,
-        /// Devnet name, used for paths.
-        #[arg(long, default_value = "t1")]
-        name: String,
         /// Reproduce a published devnet's chain config instead of a fresh one.
         #[arg(long)]
         from_devnet: Option<String>,
@@ -33,9 +39,25 @@ enum Command {
         #[arg(long)]
         argv: bool,
     },
+    /// Start a devnet and watch it in the dashboard.
+    Up {
+        specs: Vec<String>,
+        /// Start without opening the dashboard.
+        #[arg(long)]
+        no_tui: bool,
+        /// Rebuild every client even if a binary already exists.
+        #[arg(long)]
+        rebuild: bool,
+    },
+    /// Open the dashboard.
+    Tui {
+        /// Render a sample devnet, for looking at the layout without running one.
+        #[arg(long)]
+        demo: bool,
+    },
     /// List the clients devnetr knows and how it would run them.
     Clients,
-    /// Check that the external genesis toolchain is installed.
+    /// Check the external genesis toolchain.
     Doctor {
         /// Install anything missing.
         #[arg(long)]
@@ -44,16 +66,79 @@ enum Command {
 }
 
 fn main() -> anyhow::Result<()> {
-    match Cli::parse().command {
-        Command::Plan {
+    let cli = Cli::parse();
+    match cli.command {
+        None if cli.specs.is_empty() => cmd_tui(false),
+        None => cmd_up(&cli.specs, &cli.name, false, false),
+        Some(Command::Up {
             specs,
-            name,
+            no_tui,
+            rebuild,
+        }) => cmd_up(&specs, &cli.name, no_tui, rebuild),
+        Some(Command::Plan {
+            specs,
             from_devnet,
             argv,
-        } => cmd_plan(&specs, &name, from_devnet.as_deref(), argv),
-        Command::Clients => cmd_clients(),
-        Command::Doctor { fix } => cmd_doctor(fix),
+        }) => cmd_plan(&specs, &cli.name, from_devnet.as_deref(), argv),
+        Some(Command::Tui { demo }) => cmd_tui(demo),
+        Some(Command::Clients) => cmd_clients(),
+        Some(Command::Doctor { fix }) => cmd_doctor(fix),
     }
+}
+
+/// Resolve spec tokens against the sibling client checkouts.
+fn resolve(specs: &[String], rebuild: bool) -> anyhow::Result<Vec<dn_adapters::ResolvedPair>> {
+    let parsed = dn_core::parse_specs(specs).map_err(|e| anyhow::anyhow!(e))?;
+    let workspace = std::env::current_dir()
+        .ok()
+        .and_then(|d| dn_adapters::Workspace::discover(&d));
+    dn_adapters::resolve_all(&parsed, workspace.as_ref(), rebuild)
+}
+
+fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::Result<()> {
+    let missing = dn_genesis::tools::missing();
+    if !missing.is_empty() {
+        anyhow::bail!(
+            "the genesis toolchain is not installed ({} missing); run `devnetr doctor --fix`",
+            missing.len()
+        );
+    }
+
+    let pairs = resolve(specs, rebuild)?;
+    let base = ChainConfig::default();
+
+    eprintln!("building clients");
+    let (mut devnet, binaries, planned) = up::create(name, &pairs, &base, false)?;
+
+    eprintln!(
+        "starting {} node(s), genesis at {}",
+        planned.len(),
+        devnet.chain.genesis_time
+    );
+    up::start(&mut devnet, &planned, &binaries)?;
+
+    if no_tui {
+        for node in &devnet.nodes {
+            println!("{}  {}", node.ctx.node_id, node.ctx.beacon_url());
+        }
+        println!("\ndevnet '{name}' is up; ctrl-c to stop it");
+        // The supervisor owns the child processes and dropping it kills them,
+        // so a detached start still has to keep this process alive.
+        std::thread::park();
+        return Ok(());
+    }
+
+    dn_tui::run(|| Ok(up::snapshot(&mut devnet)))
+}
+
+fn cmd_tui(demo: bool) -> anyhow::Result<()> {
+    if demo {
+        return dn_tui::run(|| Ok(dn_tui::demo_snapshot()));
+    }
+    anyhow::bail!(
+        "attaching to an already-running devnet needs the daemon, which is not built yet; \
+         try `devnetr tui --demo` for the layout, or `devnetr <specs>` to start one"
+    )
 }
 
 fn cmd_plan(
@@ -62,11 +147,7 @@ fn cmd_plan(
     from_devnet: Option<&str>,
     show_argv: bool,
 ) -> anyhow::Result<()> {
-    let specs = dn_core::parse_specs(specs).map_err(|e| anyhow::anyhow!(e))?;
-    let workspace = std::env::current_dir()
-        .ok()
-        .and_then(|d| dn_adapters::Workspace::discover(&d));
-    let resolved = dn_adapters::resolve_all(&specs, workspace.as_ref(), false)?;
+    let pairs = resolve(specs, false)?;
     let cfg = ChainConfig::default();
 
     if let Some(spec) = from_devnet {
@@ -80,20 +161,7 @@ fn cmd_plan(
     }
 
     let dir = paths::devnet_dir(name);
-    let artifacts = DevnetArtifacts {
-        el_genesis: dir.join("genesis.json"),
-        el_genesis_besu: Some(dir.join("besu.json")),
-        el_genesis_chainspec: Some(dir.join("chainspec.json")),
-        cl_config: dir.join("config.yaml"),
-        cl_genesis_ssz: dir.join("genesis.ssz"),
-        jwt_secret: dir.join("jwtsecret"),
-        validators_dir: dir.join("validators"),
-        deposit_contract_block: 0,
-        chain_id: cfg.chain_id,
-        dir,
-    };
-
-    let nodes = plan::plan(name, &resolved, &cfg, artifacts)?;
+    let nodes = plan::plan(name, &pairs, &cfg, up::artifacts_in(&dir, cfg.chain_id))?;
     println!(
         "devnet    {name}  chain {}  {} node(s)  gloas@epoch {}",
         cfg.chain_id,
@@ -194,7 +262,7 @@ fn cmd_doctor(fix: bool) -> anyhow::Result<()> {
     }
     if !fix {
         println!(
-            "\n{} tool(s) missing; run `dn doctor --fix` to `go install` them into {}",
+            "\n{} tool(s) missing; run `devnetr doctor --fix` to `go install` them into {}",
             missing.len(),
             paths::tools_dir().display()
         );

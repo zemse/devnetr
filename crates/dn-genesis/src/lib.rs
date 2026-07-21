@@ -7,10 +7,17 @@
 //! - **`--from-devnet`**: fetch a published ethpandaops bundle instead, so a
 //!   devnet reproduces a real network's exact chain config.
 
+pub mod besu;
+pub mod chainspec;
+pub mod cl_config;
 pub mod el_genesis;
+pub mod fetch;
+pub mod generate;
 pub mod jwt;
 pub mod tools;
 
+pub use fetch::fetch;
+pub use generate::{generate, resolve_chain, NodeValidators};
 pub use tools::Tool;
 
 /// Files a published ethpandaops devnet bundle provides.
@@ -28,6 +35,22 @@ pub const UPSTREAM_FILES: &[&str] = &[
     "deposit_contract_block.txt",
     "genesis_validators_root.txt",
 ];
+
+/// Helpers shared by this crate's tests.
+#[cfg(test)]
+pub(crate) mod testing {
+    use std::sync::{Mutex, MutexGuard};
+
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Serialise a test that mutates `DN_HOME`.
+    ///
+    /// Environment variables are per-process and cargo runs tests on threads,
+    /// so without this one test clears the variable while another reads it.
+    pub(crate) fn lock_env() -> MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
 
 #[cfg(test)]
 mod tests {

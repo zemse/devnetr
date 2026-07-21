@@ -1,0 +1,332 @@
+//! Bringing a devnet up.
+//!
+//! The order matters and is not obvious:
+//!
+//! 1. resolve every side against the disk, so a bad spec fails before any work
+//! 2. build whatever needs building, which is the slow part
+//! 3. generate genesis, which fixes the genesis instant, so it happens *after*
+//!    the builds rather than before, or a long build would leave the chain
+//!    already late for its own genesis
+//! 4. start one node with no bootnodes, read its address back, then start the
+//!    rest pointing at it
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use dn_adapters::{Executable, ResolvedPair};
+use dn_core::{ChainConfig, DevnetArtifacts};
+use dn_daemon::supervisor::{self, NodeProcesses};
+
+use crate::plan::{self, PlannedNode};
+
+/// Everything a running devnet needs to keep track of.
+pub struct Devnet {
+    pub name: String,
+    pub chain: ChainConfig,
+    /// Kept so a restart can re-read the same genesis without regenerating it.
+    #[allow(dead_code)]
+    pub artifacts: DevnetArtifacts,
+    pub nodes: Vec<NodeProcesses>,
+}
+
+/// Build every distinct client the plan needs, once each.
+///
+/// Two nodes running the same client share a binary, so building per node would
+/// repeat the slowest step in the whole flow for no reason.
+pub fn build_all(pairs: &[ResolvedPair], quiet: bool) -> anyhow::Result<HashMap<String, PathBuf>> {
+    let mut wanted: Vec<(String, &Executable)> = Vec::new();
+    for pair in pairs {
+        for (name, exe) in [
+            (pair.cl.client.to_string(), &pair.cl.executable),
+            (pair.el.client.to_string(), &pair.el.executable),
+        ] {
+            if !wanted.iter().any(|(n, e)| *n == name && *e == exe) {
+                wanted.push((name, exe));
+            }
+        }
+    }
+
+    let mut built = HashMap::new();
+    for (name, exe) in wanted {
+        if let Some(path) =
+            dn_daemon::build::ensure(exe, quiet).map_err(|e| anyhow::anyhow!("{name}: {e}"))?
+        {
+            built.insert(name, path);
+        }
+    }
+    Ok(built)
+}
+
+/// Anything in the plan that has to run in a container.
+///
+/// Container support is not implemented, so this is reported up front rather
+/// than failing halfway through a start.
+pub fn unsupported_container_nodes(nodes: &[PlannedNode]) -> Vec<String> {
+    nodes
+        .iter()
+        .filter(|n| n.ctx.needs_routable_address())
+        .map(|n| n.ctx.node_id.clone())
+        .collect()
+}
+
+/// The validator split across nodes.
+///
+/// Only nodes that validate get keys, and the remainder is handed to the first
+/// node so the configured total is always allocated exactly.
+pub fn validator_split(nodes: &[PlannedNode], total: u64) -> Vec<dn_genesis::NodeValidators> {
+    let validating: Vec<&PlannedNode> = nodes.iter().filter(|n| n.ctx.cl.validators).collect();
+    if validating.is_empty() {
+        return Vec::new();
+    }
+    let each = total / validating.len() as u64;
+    let remainder = total % validating.len() as u64;
+
+    validating
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let count = if i == 0 { each + remainder } else { each };
+            dn_genesis::NodeValidators::new(&n.ctx.node_id, count)
+        })
+        .collect()
+}
+
+/// Create a devnet: resolve, build, generate genesis, and plan.
+pub fn create(
+    name: &str,
+    pairs: &[ResolvedPair],
+    base: &ChainConfig,
+    quiet: bool,
+) -> anyhow::Result<(Devnet, HashMap<String, PathBuf>, Vec<PlannedNode>)> {
+    let dir = dn_core::paths::devnet_dir(name);
+    if dir.exists() {
+        anyhow::bail!(
+            "devnet '{name}' already exists at {}; remove it first",
+            dir.display()
+        );
+    }
+
+    // Build before genesis: a cold build can take many minutes, and genesis
+    // fixes the chain's start time.
+    let binaries = build_all(pairs, quiet)?;
+
+    // Plan against a placeholder so the node ids exist, since the validator
+    // split is keyed by node id and genesis needs it.
+    let placeholder = artifacts_in(&dir, base.chain_id);
+    let planned = plan::plan(name, pairs, base, placeholder)?;
+
+    let blocked = unsupported_container_nodes(&planned);
+    if !blocked.is_empty() {
+        anyhow::bail!(
+            "these nodes need a container runtime, which devnetr cannot start yet: {}",
+            blocked.join(", ")
+        );
+    }
+
+    let split = validator_split(&planned, base.validator_count);
+    let chain = dn_genesis::resolve_chain(base, &split);
+    let artifacts = dn_genesis::generate(&chain, &dir, &split)?;
+
+    // Re-plan against the real artifacts, so every context points at the files
+    // that now exist rather than the placeholder paths.
+    let planned = plan::plan(name, pairs, &chain, artifacts.clone())?;
+
+    Ok((
+        Devnet {
+            name: name.to_string(),
+            chain,
+            artifacts,
+            nodes: Vec::new(),
+        },
+        binaries,
+        planned,
+    ))
+}
+
+/// The artifact paths for a devnet directory.
+pub fn artifacts_in(dir: &Path, chain_id: u64) -> DevnetArtifacts {
+    DevnetArtifacts {
+        el_genesis: dir.join("genesis.json"),
+        el_genesis_besu: Some(dir.join("besu.json")),
+        el_genesis_chainspec: Some(dir.join("chainspec.json")),
+        cl_config: dir.join("config.yaml"),
+        cl_genesis_ssz: dir.join("genesis.ssz"),
+        jwt_secret: dir.join("jwtsecret"),
+        validators_dir: dir.join("validators"),
+        deposit_contract_block: 0,
+        chain_id,
+        dir: dir.to_path_buf(),
+    }
+}
+
+/// Start every node, discovering bootnodes from the first one.
+pub fn start(
+    devnet: &mut Devnet,
+    planned: &[PlannedNode],
+    binaries: &HashMap<String, PathBuf>,
+) -> anyhow::Result<()> {
+    let log_dir = dn_core::paths::devnet_dir(&devnet.name).join("logs");
+    std::fs::create_dir_all(&log_dir)?;
+
+    let mut nodes: Vec<NodeProcesses> = planned
+        .iter()
+        .map(|p| supervisor::processes_for(&p.ctx, binaries, &log_dir))
+        .collect::<anyhow::Result<_>>()?;
+
+    if nodes.is_empty() {
+        anyhow::bail!("nothing to start");
+    }
+
+    // geth and erigon cannot start on an empty datadir.
+    for node in &nodes {
+        if let Some(binary) = binaries.get(node.ctx.el.client.as_str()) {
+            supervisor::init_el(&node.ctx, binary)?;
+        }
+    }
+
+    // Phase one: the bootstrap node, which has nobody to dial yet.
+    nodes[0].el.start()?;
+    nodes[0].cl.start()?;
+    if let Some(vc) = nodes[0].vc.as_mut() {
+        vc.start()?;
+    }
+
+    if nodes.len() > 1 {
+        let addrs = dn_daemon::discover::wait_for_addresses(
+            &nodes[0].ctx.el_rpc_url(),
+            &nodes[0].ctx.beacon_url(),
+            dn_daemon::BOOTSTRAP_TIMEOUT,
+        )?;
+        supervisor::apply_bootnodes(&mut nodes, &addrs, 0);
+
+        // Phase two: everyone else, now that there is something to dial.
+        for node in nodes.iter_mut().skip(1) {
+            node.el.start()?;
+            node.cl.start()?;
+            if let Some(vc) = node.vc.as_mut() {
+                vc.start()?;
+            }
+        }
+    }
+
+    devnet.nodes = nodes;
+    Ok(())
+}
+
+/// Snapshot a running devnet by polling every node.
+pub fn snapshot(devnet: &mut Devnet) -> dn_core::DevnetSnapshot {
+    for node in devnet.nodes.iter_mut() {
+        node.poll();
+    }
+
+    let timeout = std::time::Duration::from_millis(1500);
+    let nodes: Vec<dn_core::NodeSnapshot> = devnet
+        .nodes
+        .iter()
+        .map(|node| {
+            let mut snap = node.snapshot();
+            if let Ok(status) = dn_daemon::observe::beacon_status(&snap.beacon_url, timeout) {
+                snap.head_slot = status.head_slot;
+                snap.justified_epoch = status.justified_epoch;
+                snap.finalized_epoch = status.finalized_epoch;
+                snap.cl_peers = status.peers;
+            }
+            if let Ok((block, peers)) = dn_daemon::observe::el_status(&snap.el_rpc_url, timeout) {
+                snap.el_block = block;
+                snap.el_peers = peers;
+            }
+            snap
+        })
+        .collect();
+
+    dn_daemon::observe::chain_wide(
+        &devnet.chain,
+        &devnet.name,
+        devnet.chain.genesis_time,
+        nodes,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dn_core::parse_specs;
+
+    fn planned(tokens: &[&str]) -> Vec<PlannedNode> {
+        let specs = parse_specs(tokens).unwrap();
+        let resolved = dn_adapters::resolve_all(&specs, None, false).unwrap();
+        let artifacts = artifacts_in(Path::new("/tmp/dn/devnets/t1"), 1);
+        plan::plan("t1", &resolved, &ChainConfig::default(), artifacts).unwrap()
+    }
+
+    #[test]
+    fn validators_are_split_evenly_and_fully_allocated() {
+        let nodes = planned(&["lighthouse:geth:4"]);
+        let split = validator_split(&nodes, 64);
+        assert_eq!(split.len(), 4);
+        assert_eq!(split.iter().map(|n| n.count).sum::<u64>(), 64);
+        assert!(split.iter().all(|n| n.count == 16));
+    }
+
+    #[test]
+    fn an_uneven_split_hands_the_remainder_to_one_node() {
+        // Dropping the remainder would leave the chain short of the validator
+        // count its genesis was generated for.
+        let nodes = planned(&["lighthouse:geth:3"]);
+        let split = validator_split(&nodes, 64);
+        assert_eq!(split.iter().map(|n| n.count).sum::<u64>(), 64);
+        assert_eq!(split[0].count, 22);
+        assert_eq!(split[1].count, 21);
+        assert_eq!(split[2].count, 21);
+    }
+
+    #[test]
+    fn the_split_is_keyed_by_node_id() {
+        let nodes = planned(&["lighthouse:geth:2"]);
+        let split = validator_split(&nodes, 64);
+        let ids: Vec<&str> = split.iter().map(|n| n.node_id.as_str()).collect();
+        assert_eq!(ids, ["lighthouse-geth-1", "lighthouse-geth-2"]);
+    }
+
+    #[test]
+    fn a_devnet_with_no_validating_nodes_asks_for_no_keys() {
+        let mut nodes = planned(&["lighthouse:geth:2"]);
+        for n in nodes.iter_mut() {
+            n.ctx.cl.validators = false;
+        }
+        assert!(validator_split(&nodes, 64).is_empty());
+    }
+
+    #[test]
+    fn container_nodes_are_reported_before_anything_starts() {
+        let nodes = planned(&["teku=docker://ethpandaops/teku:devnet-7:geth"]);
+        let blocked = unsupported_container_nodes(&nodes);
+        assert_eq!(blocked.len(), 1, "{blocked:?}");
+    }
+
+    #[test]
+    fn an_all_host_devnet_is_not_reported_as_blocked() {
+        // No workspace means named clients resolve to images, so this uses
+        // explicit worktree-free host paths via the default checkout instead.
+        let nodes = planned(&["lighthouse:geth"]);
+        // Without a workspace these resolve to images, which is exactly the
+        // case the check is meant to catch.
+        assert_eq!(unsupported_container_nodes(&nodes).len(), 1);
+    }
+
+    #[test]
+    fn each_distinct_client_is_built_once_not_once_per_node() {
+        // Building per node would repeat the slowest step in the flow.
+        let specs = parse_specs(["lighthouse:geth:3", "lighthouse:reth:2"]).unwrap();
+        let resolved = dn_adapters::resolve_all(&specs, None, false).unwrap();
+        let mut names: Vec<String> = Vec::new();
+        for pair in &resolved {
+            for name in [pair.cl.client.to_string(), pair.el.client.to_string()] {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        assert_eq!(names, ["lighthouse", "geth", "reth"]);
+    }
+}

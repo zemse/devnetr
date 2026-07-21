@@ -51,6 +51,24 @@ impl Tool {
     pub fn is_installed(&self) -> bool {
         self.path().is_file()
     }
+
+    /// A command for the installed tool, or an error saying how to get it.
+    ///
+    /// Genesis generation is usually a user's first contact with the Go
+    /// toolchain, so the error names the fix rather than leaving them with a
+    /// "no such file or directory" from `exec`.
+    pub fn command(&self) -> anyhow::Result<Command> {
+        let path = self.path();
+        if !path.is_file() {
+            anyhow::bail!(
+                "{} is not installed (looked in {}); run `dn doctor --fix` to install \
+                 the genesis toolchain",
+                self.binary(),
+                path.display()
+            );
+        }
+        Ok(Command::new(path))
+    }
 }
 
 /// Tools that still need installing.
@@ -124,7 +142,20 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_tool_points_at_dn_doctor() {
+        let _guard = crate::testing::lock_env();
+        std::env::set_var("DN_HOME", "/tmp/dn-tools-test-missing");
+        for tool in Tool::ALL {
+            let err = tool.command().unwrap_err().to_string();
+            assert!(err.contains("dn doctor"), "{err}");
+            assert!(err.contains(tool.binary()), "{err}");
+        }
+        std::env::remove_var("DN_HOME");
+    }
+
+    #[test]
     fn install_paths_live_under_dn_home() {
+        let _guard = crate::testing::lock_env();
         std::env::set_var("DN_HOME", "/tmp/dn-tools-test");
         assert_eq!(
             Tool::BeaconGenesis.path(),

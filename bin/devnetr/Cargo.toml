@@ -1,5 +1,5 @@
 [package]
-name = "dn"
+name = "devnetr"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,12 +7,14 @@ authors.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "dn"
+name = "devnetr"
 path = "src/main.rs"
 
 [dependencies]
 dn-core.workspace = true
 dn-adapters.workspace = true
 dn-genesis.workspace = true
+dn-daemon.workspace = true
+dn-tui.workspace = true
 anyhow.workspace = true
 clap.workspace = true

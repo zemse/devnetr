@@ -104,7 +104,7 @@ pub fn plan(
                 artifacts: artifacts.clone(),
                 ports,
                 beacon_url: format!("http://{}:{}", cl.advertise_address, ports.cl_http),
-                keys_dir: artifacts.validators_dir.join(&node_id).join("keys"),
+                keys_dir: keys_dir_for(pair.cl.client, &artifacts.validators_dir.join(&node_id)),
                 secrets_dir: artifacts.validators_dir.join(&node_id).join("secrets"),
                 keys_password_file: artifacts.validators_dir.join("password.txt"),
                 verbosity: 3,
@@ -130,6 +130,19 @@ pub fn plan(
 
     let _ = cfg;
     Ok(nodes)
+}
+
+/// The keystore directory a client expects, inside its per-node key root.
+///
+/// `eth2-val-tools` writes the same keys three ways: `keys/` plus `secrets/` in
+/// the EIP-2335 layout most clients read, and `prysm/` as a prysm wallet.
+/// Pointing prysm at `keys/` gives it a directory it cannot open, and it starts
+/// up signing for nothing rather than failing outright.
+fn keys_dir_for(client: dn_core::ClClient, node_keys_root: &std::path::Path) -> std::path::PathBuf {
+    match client {
+        dn_core::ClClient::Prysm => node_keys_root.join("prysm"),
+        _ => node_keys_root.join("keys"),
+    }
 }
 
 /// An address a container can reach the host on.
@@ -254,6 +267,39 @@ mod tests {
         assert!(nodes[2].ctx.vc.is_none(), "nimbus validates in-process");
         assert_eq!(nodes[0].ctx.cl.client, ClClient::Lighthouse);
         assert_eq!(nodes[0].ctx.el.client, ElClient::Geth);
+    }
+
+    #[test]
+    fn prysm_gets_its_wallet_directory_not_the_eip2335_one() {
+        // eth2-val-tools writes the same keys as `keys/` + `secrets/` and again
+        // as a `prysm/` wallet. Handing prysm the former makes it start up
+        // signing for nothing instead of failing.
+        let nodes = plan_from(&["prysm:geth", "lighthouse:geth"]);
+        let prysm = nodes[0].ctx.vc.as_ref().unwrap();
+        assert!(
+            prysm.keys_dir.ends_with("prysm"),
+            "{}",
+            prysm.keys_dir.display()
+        );
+
+        let lighthouse = nodes[1].ctx.vc.as_ref().unwrap();
+        assert!(
+            lighthouse.keys_dir.ends_with("keys"),
+            "{}",
+            lighthouse.keys_dir.display()
+        );
+        assert!(lighthouse.secrets_dir.ends_with("secrets"));
+    }
+
+    #[test]
+    fn every_validator_client_gets_keys_under_its_own_node_directory() {
+        // Two nodes sharing a keystore directory would double-sign.
+        let nodes = plan_from(&["lighthouse:geth:2"]);
+        let a = nodes[0].ctx.vc.as_ref().unwrap();
+        let b = nodes[1].ctx.vc.as_ref().unwrap();
+        assert_ne!(a.keys_dir, b.keys_dir);
+        assert!(a.keys_dir.to_string_lossy().contains("lighthouse-geth-1"));
+        assert!(b.keys_dir.to_string_lossy().contains("lighthouse-geth-2"));
     }
 
     #[test]
