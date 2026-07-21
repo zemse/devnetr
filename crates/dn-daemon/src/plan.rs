@@ -98,6 +98,10 @@ pub fn plan(
                 bootnodes: vec![],
                 verbosity: 3,
                 validators: true,
+                validator_range: assignments
+                    .iter()
+                    .find(|a| a.node_id == node_id)
+                    .map(|a| a.range()),
                 fee_recipient: cfg.fee_recipient.clone(),
                 extra_args: pair.cl.flags.clone(),
             };

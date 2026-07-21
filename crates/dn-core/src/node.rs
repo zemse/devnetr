@@ -99,6 +99,14 @@ pub struct ClContext {
     pub verbosity: u8,
     /// Whether this node runs validators. A follower node syncs only.
     pub validators: bool,
+    /// This node's slice of the validator set, as `[start, end)`.
+    ///
+    /// On the beacon context rather than only on [`VcContext`] because the
+    /// clients that run validators in-process have no `VcContext` at all, and
+    /// a devnet of nothing but grandine would otherwise report no validators
+    /// anywhere while happily proposing every slot.
+    #[serde(default)]
+    pub validator_range: Option<(u64, u64)>,
     /// Where this node's block rewards go. Needed by the clients that run
     /// their validators inside the beacon node.
     #[serde(default)]
@@ -177,6 +185,19 @@ impl NodeContext {
 
     /// True if any process in this node runs in a container, which forces the
     /// whole devnet onto a routable bind address.
+    /// How many validators this node is responsible for.
+    pub fn validator_count(&self) -> u32 {
+        match self.cl.validator_range {
+            Some((start, end)) if end > start => (end - start) as u32,
+            _ => 0,
+        }
+    }
+
+    /// Whether a validator index belongs to this node.
+    pub fn owns_validator(&self, index: u64) -> bool {
+        matches!(self.cl.validator_range, Some((start, end)) if index >= start && index < end)
+    }
+
     pub fn needs_routable_address(&self) -> bool {
         self.el.runtime == Runtime::Docker
             || self.cl.runtime == Runtime::Docker

@@ -90,7 +90,7 @@ impl NodeProcesses {
             el_block: 0,
             cl_peers: 0,
             el_peers: 0,
-            validators: 0,
+            validators: self.ctx.validator_count(),
             network_cut: false,
             beacon_url: self.ctx.beacon_url(),
             el_rpc_url: self.ctx.el_rpc_url(),
@@ -290,6 +290,7 @@ mod tests {
             bootnodes: vec![],
             verbosity: 3,
             validators: true,
+            validator_range: Some((0, 32)),
             fee_recipient: "0x8943545177806ED17B9F23F0a21ee5948eCaa776".into(),
             extra_args: vec![],
         };

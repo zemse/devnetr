@@ -51,6 +51,7 @@ mod tests {
             bootnodes: vec![],
             verbosity: 3,
             validators: true,
+            validator_range: Some((0, 32)),
             fee_recipient: "0x8943545177806ED17B9F23F0a21ee5948eCaa776".into(),
             extra_args: vec![],
         }
