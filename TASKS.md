@@ -23,12 +23,15 @@
       slot 212, with the execution chain at block 212, so both layers advanced
       in lockstep from genesis. This was the acceptance test.
 - [x] `cargo test -p dn-genesis -- --ignored` against the real Go tools.
+- [x] **Two nodes, two client pairs.** `devnetr lighthouse:reth lodestar:geth`
+      peered via bootnode discovery, both beacon nodes on the same head root,
+      reth and geth both following it.
 
 ## Next
 
-- [ ] **Two nodes, two client pairs.** `devnetr lighthouse:reth lodestar:geth`.
-      Exercises bootnode discovery, which one node never touches, and is the
-      first run for reth and lodestar.
+- [ ] **Orphaned clients.** SIGKILL on devnetr skips the supervisor's `Drop`,
+      leaving clients holding their ports so the next run cannot bind. Write
+      the pids into the devnet dir and reap them on the next `up`.
 - [ ] Docker runtime, which unblocks besu, teku, nethermind and both nimbus
       clients. Rejected up front today.
 - [ ] **Ports are fixed by node index, not by devnet**, so two devnets cannot
