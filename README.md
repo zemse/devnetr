@@ -21,29 +21,41 @@ Early. The parts that exist are the ones a devnet is planned from:
 
 - **13 client adapters** (7 EL, 6 CL) producing real argv, with the flag
   dialects taken from `ethpandaops/ethereum-package`'s per-client launchers.
-- **Spec parsing**, port allocation, chain config, and node planning.
-- **Genesis scaffolding**: EL genesis rendering, JWT secrets, and the external
-  toolchain bootstrap.
+- **Spec parsing and resolution**, including worktree client detection, per-side
+  flags, port allocation, chain config, and node planning.
+- **Supervision**: building clients from source, spawning and reaping
+  processes with per-process logs, peer discovery, and chain observation.
 
-Not yet built: the daemon, the supervisor, the runtimes, and the TUI. `dn plan`
-prints what would run; nothing launches a process yet.
+Startup is two-phase by necessity. Bootnodes cannot be known in advance, since
+an enode embeds the node's public key, so devnetr brings up one node with no
+bootnodes, reads its enode and ENR back over `admin_nodeInfo` and
+`/eth/v1/node/identity`, then starts the rest pointing at it.
 
 ## Usage
 
 ```sh
 dn clients                       # what devnetr knows and how it runs it
 dn doctor --fix                  # go install the genesis toolchain
-dn plan geth+lighthouse:2 reth+prysm --argv
+dn plan lighthouse:reth:2 prysm:geth --argv
 ```
 
-Spec tokens are `<el>+<cl>[:<count>]`. `+` joins the layers rather than `-`,
-because client names themselves contain hyphens (`nimbus-eth1`).
+Spec tokens are `<consensus>:<execution>[:<count>]`. Consensus comes first,
+matching how the devnets name their own nodes (`lighthouse-nethermind-1`).
 
 ```sh
-dn plan reth+lighthouse:3
-dn plan nethermind=docker://ethpandaops/nethermind:glamsterdam-devnet-7+teku
-dn plan reth=path://../execution/reth+prysm
+dn plan lighthouse:reth                          # one node
+dn plan lighthouse:geth:2                        # two of them
+dn plan ../lighthouse-worktree:../geth-worktree:2  # worktrees, client detected
+dn plan "lighthouse[--target-peers 3]:reth[--full]"  # per-side flags
+dn plan nimbus-eth2:nethermind=docker://ethpandaops/nethermind:glamsterdam-devnet-7
 ```
+
+A path on either side is detected by inspecting the tree, so a worktree does
+not need to say which client it holds. An already-built tree runs its binary; an
+unbuilt one is built first.
+
+Flags in `[...]` are appended verbatim to that process's argv. They go to the
+beacon node rather than the validator client, since those are different CLIs.
 
 A trailing `:<n>` is only read as a count when it is all digits, so image tags
 survive intact.

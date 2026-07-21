@@ -187,6 +187,12 @@ pub struct DevnetSnapshot {
     pub seconds_per_slot: u64,
     pub slots_per_epoch: u64,
 
+    /// Unix time the daemon took this snapshot.
+    ///
+    /// Carried rather than read from the system clock at render time, so a
+    /// given snapshot always renders identically and ages can be tested.
+    pub observed_at: u64,
+
     /// Slot derived from the wall clock, which advances even when every node
     /// is stalled. The gap against `head_slot` is the interesting signal.
     pub wall_slot: u64,
@@ -228,6 +234,14 @@ impl DevnetSnapshot {
         self.finalized_epoch > 0
     }
 
+    /// How long ago genesis was, at the moment this snapshot was taken.
+    ///
+    /// Uses the recorded observation time rather than the slot arithmetic,
+    /// which would only agree while the chain is exactly on schedule.
+    pub fn genesis_age_secs(&self) -> u64 {
+        self.observed_at.saturating_sub(self.genesis_time)
+    }
+
     /// The fork the chain is currently on.
     pub fn active_fork(&self) -> Option<&ForkStatus> {
         self.forks.iter().rfind(|f| f.active)
@@ -246,6 +260,7 @@ mod tests {
             genesis_validators_root: None,
             seconds_per_slot: 12,
             slots_per_epoch: 32,
+            observed_at: 2200,
             wall_slot: 100,
             head_slot: 96,
             justified_epoch: 2,
@@ -282,6 +297,27 @@ mod tests {
         let s = snapshot();
         assert_eq!(s.current_epoch(), 3);
         assert_eq!(s.head_lag(), 4);
+    }
+
+    #[test]
+    fn genesis_age_comes_from_the_observation_time_not_the_slot_count() {
+        // A stalled chain still ages, so deriving this from head slots would
+        // freeze the clock exactly when you most want to see it moving.
+        let mut s = snapshot();
+        assert_eq!(s.genesis_age_secs(), 1200);
+        s.head_slot = 0;
+        assert_eq!(
+            s.genesis_age_secs(),
+            1200,
+            "a stall must not stop the clock"
+        );
+    }
+
+    #[test]
+    fn an_observation_before_genesis_does_not_underflow() {
+        let mut s = snapshot();
+        s.observed_at = 0;
+        assert_eq!(s.genesis_age_secs(), 0);
     }
 
     #[test]

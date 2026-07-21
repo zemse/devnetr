@@ -157,7 +157,8 @@ pub fn chain_wide(
     let finalized_epoch = healthy.iter().map(|n| n.finalized_epoch).min().unwrap_or(0);
     let justified_epoch = healthy.iter().map(|n| n.justified_epoch).min().unwrap_or(0);
 
-    let wall = wall_slot(genesis_time, cfg.seconds_per_slot, now_secs());
+    let now = now_secs();
+    let wall = wall_slot(genesis_time, cfg.seconds_per_slot, now);
     let current_epoch = wall / SLOTS_PER_EPOCH;
 
     DevnetSnapshot {
@@ -167,6 +168,7 @@ pub fn chain_wide(
         genesis_validators_root: None,
         seconds_per_slot: cfg.seconds_per_slot,
         slots_per_epoch: SLOTS_PER_EPOCH,
+        observed_at: now,
         wall_slot: wall,
         head_slot,
         justified_epoch,
