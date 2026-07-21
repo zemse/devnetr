@@ -32,6 +32,13 @@ pub struct Devnet {
     /// Not the genesis time: a devnet stopped and started again keeps its
     /// genesis but is a new thing to supervise.
     pub started_at: u64,
+    /// Recent slots, oldest first, accumulated across snapshots.
+    ///
+    /// Kept here rather than rebuilt per snapshot because a slot's outcome
+    /// never changes once it is past, and re-asking the beacon node about all
+    /// of them every second would be pure waste. `age_secs` is the one field
+    /// that does move, so it is filled in at render time.
+    pub slots: Vec<dn_core::SlotRow>,
 }
 
 /// Build every distinct client the plan needs, once each.
@@ -181,6 +188,7 @@ pub fn create(
             artifacts,
             nodes: Vec::new(),
             started_at: crate::observe::now_secs(),
+            slots: Vec::new(),
         },
         binaries,
         planned,
@@ -342,12 +350,97 @@ pub fn snapshot(devnet: &mut Devnet) -> dn_core::DevnetSnapshot {
         })
         .collect();
 
-    crate::observe::chain_wide(
+    let head = nodes.iter().map(|n| n.head_slot).max().unwrap_or(0);
+    record_slots(devnet, head, timeout);
+
+    let mut snapshot = crate::observe::chain_wide(
         &devnet.chain,
         &devnet.name,
         devnet.chain.genesis_time,
         nodes,
-    )
+    );
+    snapshot.recent_slots = crate::observe::recent_slots(
+        &devnet.slots,
+        devnet.chain.genesis_time,
+        devnet.chain.seconds_per_slot,
+    );
+    snapshot.recent_epochs = crate::observe::recent_epochs(
+        &snapshot.recent_slots,
+        snapshot.justified_epoch,
+        snapshot.finalized_epoch,
+        devnet.chain.genesis_time,
+        devnet.chain.seconds_per_slot,
+    );
+    snapshot
+}
+
+/// How many slots of history the daemon keeps per devnet.
+///
+/// Two epochs, so the epochs table always has a complete one to summarise.
+const HISTORY: u64 = 64;
+
+/// Fill in any slots between what is already known and the head.
+///
+/// Incremental on purpose. Asking for the whole window every refresh would be
+/// 64 requests a second against a node that is also trying to run a chain;
+/// after the first pass this is one request per slot, so one per twelve
+/// seconds.
+fn record_slots(devnet: &mut Devnet, head: u64, timeout: std::time::Duration) {
+    let Some(url) = devnet
+        .nodes
+        .iter()
+        .find(|n| n.ctx.cl.validators)
+        .map(|n| n.ctx.beacon_url())
+    else {
+        return;
+    };
+
+    let known = devnet.slots.last().map(|s| s.slot);
+    let first = match known {
+        Some(last) => last + 1,
+        // Slot 0 is genesis and carries no proposal, so history starts at 1.
+        None => head.saturating_sub(HISTORY).max(1),
+    };
+
+    for slot in first..=head {
+        let Ok(info) = crate::observe::slot_info(&url, slot, timeout) else {
+            // Leave it out rather than recording a miss: a request that failed
+            // says nothing about whether the slot was proposed, and a wrongly
+            // red row is worse than a short table.
+            break;
+        };
+        devnet.slots.push(dn_core::SlotRow {
+            slot,
+            epoch: slot / dn_core::SLOTS_PER_EPOCH,
+            status: if info.proposed {
+                dn_core::SlotStatus::Proposed
+            } else {
+                dn_core::SlotStatus::Missed
+            },
+            age_secs: 0,
+            proposer: info
+                .proposer_index
+                .and_then(|index| attribute(&devnet.nodes, index)),
+            block_number: info.block_number,
+        });
+    }
+
+    let excess = devnet.slots.len().saturating_sub(HISTORY as usize);
+    devnet.slots.drain(..excess);
+}
+
+/// Which node owns a validator index.
+///
+/// The devnet assigns each node a contiguous slice of the validator set, so a
+/// proposer index maps straight back to the node that must have produced the
+/// block. Falls back to the raw index rather than nothing, since an
+/// unattributable proposer is still worth showing.
+fn attribute(nodes: &[NodeProcesses], index: u64) -> Option<String> {
+    nodes
+        .iter()
+        .find(|n| n.ctx.owns_validator(index))
+        .map(|n| n.ctx.node_id.clone())
+        .or_else(|| Some(format!("validator {index}")))
 }
 
 #[cfg(test)]

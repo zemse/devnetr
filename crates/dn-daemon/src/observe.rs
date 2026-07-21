@@ -75,6 +75,60 @@ pub fn beacon_ready(beacon_url: &str, timeout: Duration) -> bool {
     matches!(http.get(&url).send(), Ok(r) if r.status().is_success())
 }
 
+/// What a beacon node knows about one slot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SlotInfo {
+    /// Absent when the slot was missed.
+    pub proposer_index: Option<u64>,
+    /// Execution block number, when the block carried a payload.
+    pub block_number: Option<u64>,
+    pub proposed: bool,
+}
+
+/// Ask a beacon node about one slot.
+///
+/// A missed slot is not an error: the standard API answers 404 for a slot with
+/// no block, which is exactly the thing the slots table exists to show.
+pub fn slot_info(beacon_url: &str, slot: u64, timeout: Duration) -> anyhow::Result<SlotInfo> {
+    let url = format!(
+        "{}/eth/v2/beacon/blocks/{slot}",
+        beacon_url.trim_end_matches('/')
+    );
+    let resp = client(timeout)?.get(&url).send()?;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(SlotInfo::default());
+    }
+    if !resp.status().is_success() {
+        anyhow::bail!("{url} returned {}", resp.status());
+    }
+    let body: serde_json::Value = resp.json()?;
+
+    Ok(SlotInfo {
+        proposer_index: Some(parse_u64(body.pointer("/data/message/proposer_index"))),
+        block_number: execution_block_number(&body),
+        proposed: true,
+    })
+}
+
+/// The execution block number inside a beacon block.
+///
+/// Two shapes, because ePBS moved it. Before Gloas the payload is embedded in
+/// the body; from Gloas the body carries a signed header instead and the
+/// payload itself arrives separately. Checking both keeps one code path across
+/// the fork rather than branching on the version string, which clients spell
+/// inconsistently.
+fn execution_block_number(body: &serde_json::Value) -> Option<u64> {
+    const PATHS: [&str; 3] = [
+        "/data/message/body/execution_payload/block_number",
+        "/data/message/body/signed_execution_payload_header/message/block_number",
+        "/data/message/body/execution_payload_header/block_number",
+    ];
+    PATHS
+        .iter()
+        .find_map(|p| body.pointer(p))
+        .map(|v| parse_u64(Some(v)))
+}
+
 /// Execution head block number and peer count.
 pub fn el_status(rpc_url: &str, timeout: Duration) -> anyhow::Result<(u64, u32)> {
     let http = client(timeout)?;
@@ -152,6 +206,82 @@ pub fn forks(cfg: &ChainConfig, current_epoch: u64) -> Vec<ForkStatus> {
         active: false,
     });
     forks
+}
+
+/// The slots table, newest first, with ages resolved against the clock.
+///
+/// Ages are computed here rather than stored, because they are the only part
+/// of a past slot that keeps changing.
+pub fn recent_slots(
+    history: &[dn_core::SlotRow],
+    genesis_time: u64,
+    seconds_per_slot: u64,
+) -> Vec<dn_core::SlotRow> {
+    let now = now_secs();
+    let mut rows: Vec<dn_core::SlotRow> = history
+        .iter()
+        .map(|row| {
+            let slot_time = genesis_time + row.slot * seconds_per_slot;
+            dn_core::SlotRow {
+                age_secs: now.saturating_sub(slot_time),
+                ..row.clone()
+            }
+        })
+        .collect();
+    rows.reverse();
+    rows
+}
+
+/// Summarise the slots table by epoch, newest first.
+///
+/// An epoch is only counted as complete when every one of its slots is in the
+/// history, so the first row is not reported as having missed the slots that
+/// simply have not happened yet.
+pub fn recent_epochs(
+    slots: &[dn_core::SlotRow],
+    justified_epoch: u64,
+    finalized_epoch: u64,
+    genesis_time: u64,
+    seconds_per_slot: u64,
+) -> Vec<dn_core::EpochRow> {
+    let now = now_secs();
+    let mut epochs: Vec<u64> = slots.iter().map(|s| s.epoch).collect();
+    epochs.sort_unstable();
+    epochs.dedup();
+
+    let mut rows: Vec<dn_core::EpochRow> = epochs
+        .iter()
+        .map(|&epoch| {
+            let in_epoch: Vec<&dn_core::SlotRow> =
+                slots.iter().filter(|s| s.epoch == epoch).collect();
+            let proposed = in_epoch
+                .iter()
+                .filter(|s| s.status == dn_core::SlotStatus::Proposed)
+                .count() as u32;
+            let seen = in_epoch.len() as u32;
+            let epoch_start = genesis_time + epoch * SLOTS_PER_EPOCH * seconds_per_slot;
+
+            dn_core::EpochRow {
+                epoch,
+                age_secs: now.saturating_sub(epoch_start),
+                // A checkpoint of 0 is what a beacon node reports when nothing
+                // has finalized yet, not a claim about epoch 0, so guarding on
+                // it is what stops a brand new devnet from showing its first
+                // epoch as already final.
+                finalized: finalized_epoch > 0 && epoch <= finalized_epoch,
+                justified: justified_epoch > 0 && epoch <= justified_epoch,
+                proposed,
+                // The slots actually observed, not the 32 an epoch holds, so a
+                // partial epoch reads as 4/4 rather than 4/32 missed.
+                slots: seen,
+                // Proposal rate, which is what devnetr can see without asking
+                // for attestation aggregates.
+                participation_bps: (proposed * 10_000).checked_div(seen).unwrap_or(0),
+            }
+        })
+        .collect();
+    rows.reverse();
+    rows
 }
 
 /// Assemble a snapshot's chain-wide fields from the per-node observations.
@@ -245,6 +375,119 @@ mod tests {
             Duration::from_millis(500)
         ));
         assert!(!beacon_ready("not a url", Duration::from_millis(500)));
+    }
+
+    fn slot_row(slot: u64, proposed: bool) -> dn_core::SlotRow {
+        dn_core::SlotRow {
+            slot,
+            epoch: slot / SLOTS_PER_EPOCH,
+            status: if proposed {
+                dn_core::SlotStatus::Proposed
+            } else {
+                dn_core::SlotStatus::Missed
+            },
+            age_secs: 0,
+            proposer: None,
+            block_number: proposed.then_some(slot),
+        }
+    }
+
+    #[test]
+    fn the_slots_table_is_newest_first_with_ages_resolved() {
+        // The dashboard reads top-down and the interesting slot is the newest.
+        let history: Vec<dn_core::SlotRow> = (1..=4).map(|s| slot_row(s, true)).collect();
+        let rows = recent_slots(&history, 0, 12);
+        assert_eq!(
+            rows.iter().map(|r| r.slot).collect::<Vec<_>>(),
+            [4, 3, 2, 1]
+        );
+        // Older slots are older, whatever the wall clock says.
+        assert!(rows[3].age_secs > rows[0].age_secs, "{rows:?}");
+    }
+
+    #[test]
+    fn a_slot_in_the_future_does_not_underflow_its_age() {
+        let far_future = now_secs() + 10_000;
+        let rows = recent_slots(&[slot_row(1, true)], far_future, 12);
+        assert_eq!(rows[0].age_secs, 0);
+    }
+
+    /// A partial epoch must not report the slots that have not happened yet as
+    /// missed, or a healthy devnet looks like it is failing every proposal.
+    #[test]
+    fn a_partial_epoch_counts_only_the_slots_observed() {
+        let history: Vec<dn_core::SlotRow> = (1..=4).map(|s| slot_row(s, true)).collect();
+        let slots = recent_slots(&history, 0, 12);
+        let epochs = recent_epochs(&slots, 0, 0, 0, 12);
+
+        assert_eq!(epochs.len(), 1);
+        assert_eq!(epochs[0].epoch, 0);
+        assert_eq!(epochs[0].proposed, 4);
+        assert_eq!(epochs[0].slots, 4, "an unfinished epoch is not 32 slots");
+        assert_eq!(epochs[0].participation_bps, 10_000);
+    }
+
+    #[test]
+    fn a_missed_slot_shows_up_in_the_epoch_summary() {
+        let history = vec![
+            slot_row(1, true),
+            slot_row(2, false),
+            slot_row(3, true),
+            slot_row(4, true),
+        ];
+        let epochs = recent_epochs(&recent_slots(&history, 0, 12), 0, 0, 0, 12);
+        assert_eq!(epochs[0].proposed, 3);
+        assert_eq!(epochs[0].slots, 4);
+        assert_eq!(epochs[0].participation_bps, 7_500);
+    }
+
+    #[test]
+    fn epochs_are_newest_first_and_carry_finality() {
+        // Four epochs of history on a chain that has justified epoch 2 and
+        // finalized epoch 1, which is the usual one-epoch lag between them.
+        let history: Vec<dn_core::SlotRow> = (1..=127).map(|s| slot_row(s, true)).collect();
+        let epochs = recent_epochs(&recent_slots(&history, 0, 12), 2, 1, 0, 12);
+        let by_epoch = |e: u64| epochs.iter().find(|r| r.epoch == e).unwrap();
+
+        assert_eq!(epochs.first().unwrap().epoch, 3, "newest first");
+        assert!(epochs.windows(2).all(|w| w[0].epoch > w[1].epoch));
+
+        assert!(by_epoch(1).finalized, "epoch 1 is the finalized checkpoint");
+        assert!(by_epoch(0).finalized, "and everything before it");
+        assert!(!by_epoch(2).finalized, "epoch 2 is only justified");
+        assert!(by_epoch(2).justified);
+        assert!(!by_epoch(3).justified, "the current epoch is neither");
+    }
+
+    /// A beacon node reports checkpoint 0 when nothing has finalized, so a
+    /// devnet nine slots old must not claim its first epoch is already final.
+    #[test]
+    fn a_brand_new_devnet_has_finalized_nothing() {
+        let history: Vec<dn_core::SlotRow> = (1..=9).map(|s| slot_row(s, true)).collect();
+        let epochs = recent_epochs(&recent_slots(&history, 0, 12), 0, 0, 0, 12);
+        assert!(!epochs[0].finalized, "epoch 0 finalized at genesis");
+        assert!(!epochs[0].justified, "epoch 0 justified at genesis");
+    }
+
+    #[test]
+    fn an_empty_history_summarises_to_nothing() {
+        assert!(recent_slots(&[], 0, 12).is_empty());
+        assert!(recent_epochs(&[], 0, 0, 0, 12).is_empty());
+    }
+
+    /// ePBS moved the execution payload out of the block body, so both shapes
+    /// have to resolve or the slots table loses its block numbers at the fork.
+    #[test]
+    fn the_execution_block_number_is_found_either_side_of_the_fork() {
+        let pre = json!({"data":{"message":{"body":{"execution_payload":{"block_number":"42"}}}}});
+        assert_eq!(execution_block_number(&pre), Some(42));
+
+        let epbs = json!({"data":{"message":{"body":{
+            "signed_execution_payload_header":{"message":{"block_number":"77"}}}}}});
+        assert_eq!(execution_block_number(&epbs), Some(77));
+
+        let neither = json!({"data":{"message":{"body":{}}}});
+        assert_eq!(execution_block_number(&neither), None);
     }
 
     #[test]
