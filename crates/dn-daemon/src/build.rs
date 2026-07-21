@@ -39,8 +39,50 @@ fn command_for(dir: &Path) -> anyhow::Result<(&'static str, Vec<String>)> {
     anyhow::bail!("no known client in {}", dir.display())
 }
 
+/// Check out any submodules the tree declares but has not fetched.
+///
+/// grandine keeps `eth2_libp2p` and its dedicated executor as submodules, and a
+/// plain clone leaves them empty. cargo then fails on a missing workspace
+/// member manifest, which says nothing about submodules at all.
+fn init_submodules(dir: &Path, quiet: bool) -> anyhow::Result<()> {
+    if !dir.join(".gitmodules").is_file() {
+        return Ok(());
+    }
+    // A leading `-` means the submodule is declared but not checked out.
+    let status = Command::new("git")
+        .args(["submodule", "status"])
+        .current_dir(dir)
+        .output();
+    let Ok(status) = status else { return Ok(()) };
+    let listing = String::from_utf8_lossy(&status.stdout);
+    if !listing.lines().any(|l| l.starts_with('-')) {
+        return Ok(());
+    }
+
+    if !quiet {
+        eprintln!("fetching submodules for {}", dir.display());
+    }
+    let mut cmd = Command::new("git");
+    cmd.args(["submodule", "update", "--init", "--recursive"])
+        .current_dir(dir);
+    if quiet {
+        cmd.stdout(Stdio::null());
+    }
+    let status = cmd
+        .status()
+        .map_err(|e| anyhow::anyhow!("failed to run git in {}: {e}", dir.display()))?;
+    if !status.success() {
+        anyhow::bail!(
+            "`git submodule update --init --recursive` failed in {} with {status}",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
 /// Build the tree at `dir` and verify `artifact` exists afterwards.
 pub fn build(dir: &Path, artifact: &Path, quiet: bool) -> anyhow::Result<()> {
+    init_submodules(dir, quiet)?;
     let (program, args) = command_for(dir)?;
 
     // A relative program like `./gradlew` only resolves from the tree itself.

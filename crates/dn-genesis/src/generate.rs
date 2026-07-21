@@ -132,6 +132,11 @@ pub fn generate(
     // of genesis here and there is no deployment block to record.
     std::fs::write(dir.join("deposit_contract_block.txt"), "0\n")?;
 
+    // Grandine reads the same directory and requires this one, empty or not.
+    // devnetr discovers bootnodes at runtime and passes them as flags, so there
+    // is nothing to put in it.
+    std::fs::write(dir.join("bootstrap_nodes.txt"), "")?;
+
     let jwt_path = dir.join("jwtsecret");
     jwt::write(&jwt_path)?;
 
@@ -696,8 +701,10 @@ printf 'ssz' > "$out"
         assert!(artifacts.el_genesis.is_file());
         assert!(artifacts.cl_config.is_file());
         assert!(artifacts.jwt_secret.is_file());
-        // Lighthouse will not open the testnet dir without this.
+        // Lighthouse will not open the testnet dir without this, and grandine
+        // will not open it without the other.
         assert!(dir.join("deposit_contract_block.txt").is_file());
+        assert!(dir.join("bootstrap_nodes.txt").is_file());
         for node in &nodes {
             assert!(node_keys_dir(&artifacts.validators_dir, &node.node_id).is_dir());
             assert!(node_secrets_dir(&artifacts.validators_dir, &node.node_id).is_dir());

@@ -63,8 +63,14 @@ pub struct ChainConfig {
     pub genesis_delay: u64,
     pub seconds_per_slot: u64,
     pub validator_count: u64,
-    /// Epoch at which Gloas (CL) and Amsterdam (EL) activate. `0` means the
-    /// devnet starts already on the fork.
+    /// Epoch at which Gloas (CL) and Amsterdam (EL) activate.
+    ///
+    /// `0` starts the devnet already on the fork, and is a bad idea: geth and
+    /// erigon disagree about whether a genesis header activating Amsterdam
+    /// carries the EIP-7928 block access list hash, so they derive different
+    /// genesis hashes from the same `genesis.json` and the chain cannot start.
+    /// Real devnets always schedule the fork after genesis, so nothing upstream
+    /// exercises the other case.
     pub gloas_fork_epoch: u64,
     /// Mnemonic the validator keys and prefunded accounts derive from.
     pub mnemonic: String,
@@ -106,7 +112,9 @@ impl Default for ChainConfig {
             genesis_delay: 20,
             seconds_per_slot: 12,
             validator_count: 64,
-            gloas_fork_epoch: 0,
+            // Not 0. See the field's documentation: a genesis that already has
+            // Amsterdam active is one geth and erigon hash differently.
+            gloas_fork_epoch: 1,
             mnemonic: DEFAULT_MNEMONIC.to_string(),
             fee_recipient: default_fee_recipient(),
             deposit_contract_address: "0x00000000219ab540356cBB839Cbe05303d7705Fa".to_string(),
@@ -140,6 +148,14 @@ mod tests {
         };
         // Matches devnet-7's amsterdamTime exactly.
         assert_eq!(cfg.amsterdam_time(), 1784044992);
+    }
+
+    /// A genesis with Amsterdam already active is one geth and erigon derive
+    /// different hashes for, so the chain cannot start at all. The default has
+    /// to schedule the fork after genesis.
+    #[test]
+    fn the_default_does_not_fork_at_genesis() {
+        assert!(ChainConfig::default().gloas_fork_epoch > 0);
     }
 
     #[test]

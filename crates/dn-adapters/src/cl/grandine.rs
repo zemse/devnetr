@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use dn_core::{ClClient, ClContext};
 
-use crate::util::{bootnodes_flag, log_level};
+use crate::util::bootnodes_flag;
 use crate::ClAdapter;
 
 /// grandine.
@@ -40,10 +40,10 @@ impl ClAdapter for GrandineAdapter {
         let mut argv = vec![
             format!("--data-dir={}", ctx.data_dir.display()),
             format!("--configuration-directory={}", ctx.artifacts.dir.display()),
-            format!(
-                "--verbosity={}",
-                log_level(ctx.verbosity, ["error", "warn", "info", "debug", "trace"])
-            ),
+            // Grandine takes no log-level flag at all; it reads `RUST_LOG`.
+            // The genesis state comes from the configuration directory; passing
+            // `--genesis-state-file` as well only makes it warn about the two
+            // overlapping.
             format!("--eth1-rpc-urls={}", ctx.engine_url),
             format!("--jwt-secret={}", ctx.artifacts.jwt_secret.display()),
             format!("--http-address={}", ctx.bind_address),
@@ -63,15 +63,25 @@ impl ClAdapter for GrandineAdapter {
         ];
         if ctx.validators {
             // Validators run inside the beacon process, so keys are supplied
-            // here rather than to a separate client.
+            // here rather than to a separate client. The keys are this node's
+            // slice, not the whole devnet's, and `eth2-val-tools` gives each
+            // keystore its own random password, which is why this is the
+            // password *directory* and not a single file.
+            // Not the `keys/` layout: that one nests a `voting-keystore.json`
+            // inside a directory per pubkey, and grandine expects each entry to
+            // be the keystore file itself. `eth2-val-tools` writes that flat
+            // form as `teku-keys/<pubkey>.json` with `teku-secrets/<pubkey>.txt`
+            // beside it.
+            let node_keys = ctx.artifacts.validators_dir.join(&ctx.node_id);
             argv.push(format!(
                 "--keystore-dir={}",
-                ctx.artifacts.dir.join("keys").display()
+                node_keys.join("teku-keys").display()
             ));
             argv.push(format!(
-                "--keystore-password-file={}",
-                ctx.artifacts.dir.join("password.txt").display()
+                "--keystore-password-dir={}",
+                node_keys.join("teku-secrets").display()
             ));
+            argv.push(format!("--suggested-fee-recipient={}", ctx.fee_recipient));
         }
         argv.extend(bootnodes_flag("--boot-nodes", &ctx.bootnodes));
         argv.extend(ctx.extra_args.iter().cloned());
