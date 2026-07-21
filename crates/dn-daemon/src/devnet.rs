@@ -13,9 +13,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::supervisor::{self, NodeProcesses};
 use dn_adapters::{Executable, ResolvedPair};
-use dn_core::{ChainConfig, DevnetArtifacts};
-use dn_daemon::supervisor::{self, NodeProcesses};
+use dn_core::{ChainConfig, DevnetArtifacts, NodeContext};
 
 use crate::plan::{self, PlannedNode};
 
@@ -27,6 +27,11 @@ pub struct Devnet {
     #[allow(dead_code)]
     pub artifacts: DevnetArtifacts,
     pub nodes: Vec<NodeProcesses>,
+    /// When the daemon took ownership, in seconds since the unix epoch.
+    ///
+    /// Not the genesis time: a devnet stopped and started again keeps its
+    /// genesis but is a new thing to supervise.
+    pub started_at: u64,
 }
 
 /// Build every distinct client the plan needs, once each.
@@ -49,7 +54,7 @@ pub fn build_all(pairs: &[ResolvedPair], quiet: bool) -> anyhow::Result<HashMap<
     let mut built = HashMap::new();
     for (name, exe) in wanted {
         let Some(path) =
-            dn_daemon::build::ensure(exe, quiet).map_err(|e| anyhow::anyhow!("{name}: {e}"))?
+            crate::build::ensure(exe, quiet).map_err(|e| anyhow::anyhow!("{name}: {e}"))?
         else {
             continue;
         };
@@ -175,6 +180,7 @@ pub fn create(
             chain,
             artifacts,
             nodes: Vec::new(),
+            started_at: crate::observe::now_secs(),
         },
         binaries,
         planned,
@@ -198,9 +204,14 @@ pub fn artifacts_in(dir: &Path, chain_id: u64) -> DevnetArtifacts {
 }
 
 /// Start every node, discovering bootnodes from the first one.
+///
+/// Takes contexts rather than [`PlannedNode`]s because by this point the
+/// executables are already built: what is left is the part that crosses the
+/// socket to the daemon, and a `PlannedNode` carries build information that
+/// only the CLI ever needed.
 pub fn start(
     devnet: &mut Devnet,
-    planned: &[PlannedNode],
+    planned: &[NodeContext],
     binaries: &HashMap<String, PathBuf>,
 ) -> anyhow::Result<()> {
     let log_dir = dn_core::paths::devnet_dir(&devnet.name).join("logs");
@@ -208,7 +219,7 @@ pub fn start(
 
     let mut nodes: Vec<NodeProcesses> = planned
         .iter()
-        .map(|p| supervisor::processes_for(&p.ctx, binaries, &log_dir))
+        .map(|ctx| supervisor::processes_for(ctx, binaries, &log_dir))
         .collect::<anyhow::Result<_>>()?;
 
     if nodes.is_empty() {
@@ -231,10 +242,10 @@ pub fn start(
     watch_startup(&mut nodes[..1])?;
 
     if nodes.len() > 1 {
-        let addrs = dn_daemon::discover::wait_for_addresses(
+        let addrs = crate::discover::wait_for_addresses(
             &nodes[0].ctx.el_rpc_url(),
             &nodes[0].ctx.beacon_url(),
-            dn_daemon::BOOTSTRAP_TIMEOUT,
+            crate::BOOTSTRAP_TIMEOUT,
         )?;
         supervisor::apply_bootnodes(&mut nodes, &addrs, 0);
 
@@ -279,9 +290,8 @@ const POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// progresses.
 fn watch_startup(nodes: &mut [NodeProcesses]) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
-    let ready = |node: &NodeProcesses| {
-        dn_daemon::observe::beacon_ready(&node.ctx.beacon_url(), PROBE_TIMEOUT)
-    };
+    let ready =
+        |node: &NodeProcesses| crate::observe::beacon_ready(&node.ctx.beacon_url(), PROBE_TIMEOUT);
 
     loop {
         for node in nodes.iter_mut() {
@@ -318,13 +328,13 @@ pub fn snapshot(devnet: &mut Devnet) -> dn_core::DevnetSnapshot {
         .iter()
         .map(|node| {
             let mut snap = node.snapshot();
-            if let Ok(status) = dn_daemon::observe::beacon_status(&snap.beacon_url, timeout) {
+            if let Ok(status) = crate::observe::beacon_status(&snap.beacon_url, timeout) {
                 snap.head_slot = status.head_slot;
                 snap.justified_epoch = status.justified_epoch;
                 snap.finalized_epoch = status.finalized_epoch;
                 snap.cl_peers = status.peers;
             }
-            if let Ok((block, peers)) = dn_daemon::observe::el_status(&snap.el_rpc_url, timeout) {
+            if let Ok((block, peers)) = crate::observe::el_status(&snap.el_rpc_url, timeout) {
                 snap.el_block = block;
                 snap.el_peers = peers;
             }
@@ -332,7 +342,7 @@ pub fn snapshot(devnet: &mut Devnet) -> dn_core::DevnetSnapshot {
         })
         .collect();
 
-    dn_daemon::observe::chain_wide(
+    crate::observe::chain_wide(
         &devnet.chain,
         &devnet.name,
         devnet.chain.genesis_time,
@@ -398,7 +408,11 @@ mod tests {
     fn container_only_clients_are_rejected_even_when_checked_out() {
         for spec in ["teku:geth", "lighthouse:nethermind", "lighthouse:besu"] {
             let nodes = planned(&[spec]);
-            assert_eq!(unsupported_nodes(&nodes).len(), 1, "{spec} was not rejected");
+            assert_eq!(
+                unsupported_nodes(&nodes).len(),
+                1,
+                "{spec} was not rejected"
+            );
         }
     }
 

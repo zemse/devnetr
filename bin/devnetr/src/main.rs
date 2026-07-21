@@ -4,8 +4,7 @@ use clap::{Parser, Subcommand};
 
 use dn_core::{paths, ChainConfig, UpstreamDevnet};
 
-mod plan;
-mod up;
+mod daemon;
 
 #[derive(Parser)]
 #[command(
@@ -65,12 +64,38 @@ enum Command {
     },
     /// Show which build of devnetr this is.
     Version,
+    /// List the devnets the daemon is running.
+    Ls,
+    /// Stop a devnet, keeping its directory.
+    Stop,
+    /// Stop a devnet and delete its directory.
+    Rm,
+    /// Inspect or control the daemon.
+    Daemon {
+        #[command(subcommand)]
+        action: DaemonAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum DaemonAction {
+    /// Start one if none is running.
+    Start,
+    /// What the daemon is and what it is running.
+    Status,
+    /// Stop the daemon and every devnet it owns.
+    Stop,
+    /// Stop and start again, to pick up a new build.
+    Restart,
+    /// Run the daemon in the foreground. Spawned by devnetr, not typed.
+    #[command(hide = true)]
+    Run,
 }
 
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        None if cli.specs.is_empty() => cmd_tui(false),
+        None if cli.specs.is_empty() => cmd_tui(false, &cli.name),
         None => cmd_up(&cli.specs, &cli.name, false, false),
         Some(Command::Up {
             specs,
@@ -82,10 +107,14 @@ fn main() -> anyhow::Result<()> {
             from_devnet,
             argv,
         }) => cmd_plan(&specs, &cli.name, from_devnet.as_deref(), argv),
-        Some(Command::Tui { demo }) => cmd_tui(demo),
+        Some(Command::Tui { demo }) => cmd_tui(demo, &cli.name),
         Some(Command::Clients) => cmd_clients(),
         Some(Command::Doctor { fix }) => cmd_doctor(fix),
         Some(Command::Version) => cmd_version(),
+        Some(Command::Ls) => cmd_ls(),
+        Some(Command::Stop) => cmd_stop(&cli.name),
+        Some(Command::Rm) => cmd_rm(&cli.name),
+        Some(Command::Daemon { action }) => cmd_daemon(action),
     }
 }
 
@@ -136,37 +165,146 @@ fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::
     let pairs = resolve(specs, rebuild)?;
     let base = ChainConfig::default();
 
-    let (mut devnet, binaries, planned) = up::create(name, &pairs, &base, false)?;
+    // Building and genesis stay here rather than crossing to the daemon. A
+    // cold client build is minutes of compiler output that belongs on the
+    // screen the user is watching, not forwarded frame by frame over a socket.
+    let (devnet, binaries, planned) = dn_daemon::devnet::create(name, &pairs, &base, false)?;
 
     eprintln!(
         "starting {} node(s), genesis at {}",
         planned.len(),
         devnet.chain.genesis_time
     );
-    up::start(&mut devnet, &planned, &binaries)?;
 
-    if no_tui {
-        for node in &devnet.nodes {
-            println!("{}  {}", node.ctx.node_id, node.ctx.beacon_url());
-        }
-        println!("\ndevnet '{name}' is up; ctrl-c to stop it");
-        // The supervisor owns the child processes and dropping it kills them,
-        // so a detached start still has to keep this process alive.
-        std::thread::park();
-        return Ok(());
+    // From here the daemon owns the processes, so they outlive this command.
+    let nodes: Vec<dn_core::NodeContext> = planned.iter().map(|p| p.ctx.clone()).collect();
+    let mut conn = daemon::connect()?;
+    daemon::request(
+        &mut conn,
+        dn_daemon::Request::Start {
+            name: name.to_string(),
+            chain: Box::new(devnet.chain.clone()),
+            nodes: nodes.clone(),
+            binaries,
+        },
+    )?;
+
+    for ctx in &nodes {
+        println!("{}  {}", ctx.node_id, ctx.beacon_url());
     }
 
-    dn_tui::run(|| Ok(up::snapshot(&mut devnet)))
+    if no_tui {
+        println!("\ndevnet '{name}' is up; `devnetr stop -n {name}` to stop it");
+        return Ok(());
+    }
+    attach(name)
 }
 
-fn cmd_tui(demo: bool) -> anyhow::Result<()> {
+fn cmd_tui(demo: bool, name: &str) -> anyhow::Result<()> {
     if demo {
         return dn_tui::run(|| Ok(dn_tui::demo_snapshot()));
     }
-    anyhow::bail!(
-        "attaching to an already-running devnet needs the daemon, which is not built yet; \
-         try `devnetr tui --demo` for the layout, or `devnetr <specs>` to start one"
-    )
+    attach(name)
+}
+
+/// Render a devnet the daemon is running.
+///
+/// Every frame is a request, so closing the dashboard leaves the devnet
+/// running. This is the whole reason the daemon exists.
+fn attach(name: &str) -> anyhow::Result<()> {
+    let mut conn = daemon::connect()?;
+    dn_tui::run(move || {
+        match daemon::request(
+            &mut conn,
+            dn_daemon::Request::Snapshot {
+                name: name.to_string(),
+            },
+        )? {
+            dn_daemon::Response::Snapshot { snapshot } => Ok(*snapshot),
+            other => anyhow::bail!("expected a snapshot, got {other:?}"),
+        }
+    })
+}
+
+fn cmd_ls() -> anyhow::Result<()> {
+    let Some(mut conn) = daemon::connect_existing()? else {
+        println!("no daemon is running");
+        return Ok(());
+    };
+    let dn_daemon::Response::List { devnets } =
+        daemon::request(&mut conn, dn_daemon::Request::List)?
+    else {
+        anyhow::bail!("the daemon did not answer with a list");
+    };
+
+    if devnets.is_empty() {
+        println!("no devnets are running");
+        return Ok(());
+    }
+    let now = dn_daemon::observe::now_secs();
+    for d in devnets {
+        println!(
+            "{:<16} {} node(s)  {}  up {}",
+            d.name,
+            d.nodes,
+            if d.running { "running" } else { "degraded" },
+            dn_core::build_info::format_age(d.started_at, now).trim_end_matches(" ago"),
+        );
+    }
+    Ok(())
+}
+
+fn cmd_stop(name: &str) -> anyhow::Result<()> {
+    daemon::ask(dn_daemon::Request::Stop {
+        name: name.to_string(),
+    })?;
+    println!("stopped '{name}'");
+    Ok(())
+}
+
+fn cmd_rm(name: &str) -> anyhow::Result<()> {
+    daemon::ask(dn_daemon::Request::Remove {
+        name: name.to_string(),
+    })?;
+    println!("removed '{name}' and {}", paths::devnet_dir(name).display());
+    Ok(())
+}
+
+fn cmd_daemon(action: DaemonAction) -> anyhow::Result<()> {
+    match action {
+        // The daemon process itself. Not meant to be typed: `devnetr up`
+        // spawns it on demand.
+        DaemonAction::Run => {
+            let listener = dn_daemon::server::bind(&dn_daemon::ipc::socket_path())?;
+            let daemon = std::sync::Arc::new(dn_daemon::Daemon::new());
+            eprintln!(
+                "devnetr daemon {} listening on {}",
+                dn_core::BuildInfo::current().describe(),
+                dn_daemon::ipc::socket_path().display()
+            );
+            dn_daemon::server::run(daemon, listener)
+        }
+        DaemonAction::Start => {
+            daemon::connect()?;
+            daemon::status()
+        }
+        DaemonAction::Status => daemon::status(),
+        DaemonAction::Stop => {
+            if daemon::shutdown()? {
+                println!("daemon stopped");
+            } else {
+                println!("no daemon was running");
+            }
+            Ok(())
+        }
+        DaemonAction::Restart => {
+            if daemon::shutdown()? {
+                println!("stopped the old daemon and every devnet it was running");
+            }
+            daemon::connect()?;
+            daemon::status()
+        }
+    }
 }
 
 fn cmd_plan(
@@ -189,7 +327,13 @@ fn cmd_plan(
     }
 
     let dir = paths::devnet_dir(name);
-    let nodes = plan::plan(name, &pairs, &cfg, up::artifacts_in(&dir, cfg.chain_id), &[])?;
+    let nodes = dn_daemon::plan::plan(
+        name,
+        &pairs,
+        &cfg,
+        dn_daemon::devnet::artifacts_in(&dir, cfg.chain_id),
+        &[],
+    )?;
     println!(
         "devnet    {name}  chain {}  {} node(s)  gloas@epoch {}",
         cfg.chain_id,

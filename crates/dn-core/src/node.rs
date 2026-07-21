@@ -8,7 +8,7 @@ use crate::ports::NodePorts;
 use crate::types::{ClClient, ElClient, Runtime};
 
 /// Paths to the shared, per-devnet artifacts every node reads.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DevnetArtifacts {
     /// The devnet directory holding all of the below.
     pub dir: PathBuf,
@@ -33,7 +33,7 @@ pub struct DevnetArtifacts {
 }
 
 /// Context for one node's execution client process.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ElContext {
     pub client: ElClient,
     pub runtime: Runtime,
@@ -82,7 +82,7 @@ impl ElContext {
 }
 
 /// Context for one node's beacon node process.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClContext {
     pub client: ClClient,
     pub runtime: Runtime,
@@ -109,7 +109,7 @@ pub struct ClContext {
 
 /// Context for one node's validator client process, where the client ships a
 /// separate one.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VcContext {
     pub client: ClClient,
     pub runtime: Runtime,
@@ -149,7 +149,7 @@ pub struct VcContext {
 
 /// A full node: an execution client, a beacon node, and optionally a validator
 /// client, all sharing a JWT secret and a port block.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NodeContext {
     pub node_id: String,
     pub index: u16,
