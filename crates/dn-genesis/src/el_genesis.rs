@@ -31,7 +31,7 @@ const SYSTEM_CONTRACTS: &str = include_str!("system_contracts.json");
 
 /// Addresses the protocol itself calls into, checked at load so a malformed
 /// vendored file is caught by a test rather than by a dead devnet.
-pub const SYSTEM_CONTRACT_ADDRESSES: [&str; 6] = [
+pub const SYSTEM_CONTRACT_ADDRESSES: [&str; 8] = [
     // Deposit contract.
     "0x00000000219ab540356cBB839Cbe05303d7705Fa",
     // EIP-7002 withdrawal requests.
@@ -44,6 +44,12 @@ pub const SYSTEM_CONTRACT_ADDRESSES: [&str; 6] = [
     "0x000F3df6D732807Ef1319fB7B8bB8522d0Beac02",
     // Deterministic deployment proxy.
     "0x4e59b44847b379578588920cA78FbF26c0B4956C",
+    // EIP-8282 builder deposits. Amsterdam system-calls this every block, and
+    // erigon refuses to finalize execution when there is no code at it, so the
+    // chain stops dead the moment the fork activates.
+    "0x0000BFF46984E3725691FA540A8C7589300D8282",
+    // EIP-8282 builder exits.
+    "0x000064D678505AD48F8CCB093BC65613800E8282",
 ];
 
 /// The vendored predeploys, keyed without the `0x` prefix to match the rest of
