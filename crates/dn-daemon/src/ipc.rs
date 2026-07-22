@@ -28,6 +28,11 @@ use serde::{Deserialize, Serialize};
 
 use dn_core::{BuildInfo, DevnetSnapshot, PROTOCOL_VERSION};
 
+/// Re-exported because it lives in `dn-core` now: it is plain serde data, and
+/// the TUI reads it as well as the daemon and the CLI. Callers that already say
+/// `dn_daemon::ipc::DevnetSummary` keep working.
+pub use dn_core::DevnetSummary;
+
 /// The socket the daemon listens on, under the active `DN_HOME`.
 pub fn socket_path() -> PathBuf {
     dn_core::paths::home().join("run/daemon.sock")
@@ -103,20 +108,6 @@ pub enum Response {
     Snapshot {
         snapshot: Box<DevnetSnapshot>,
     },
-}
-
-/// One line of `devnetr ls`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DevnetSummary {
-    pub name: String,
-    /// Port band this devnet holds. The CLI picks the lowest free one from a
-    /// `List` before it plans, which is the only reason two devnets can be up
-    /// at the same time.
-    pub band: u16,
-    pub nodes: usize,
-    pub running: bool,
-    /// Seconds since the unix epoch.
-    pub started_at: u64,
 }
 
 /// A framed connection to the other side.

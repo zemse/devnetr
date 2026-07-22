@@ -201,6 +201,24 @@ impl NodeSnapshot {
     }
 }
 
+/// One devnet, as it appears in a list of them.
+///
+/// Cheap next to a [`DevnetSnapshot`], which polls every node: this is what
+/// `devnetr ls` prints and what the dashboard's picker draws, and neither wants
+/// to wait on a dozen HTTP requests per devnet to find out what is running.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevnetSummary {
+    pub name: String,
+    /// Port band this devnet holds. The CLI picks the lowest free one from a
+    /// list before it plans, which is the only reason two devnets can be up at
+    /// the same time.
+    pub band: u16,
+    pub nodes: usize,
+    pub running: bool,
+    /// Seconds since the unix epoch.
+    pub started_at: u64,
+}
+
 /// The whole devnet at one instant.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevnetSnapshot {

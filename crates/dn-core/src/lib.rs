@@ -16,8 +16,8 @@ pub use chain::{ChainConfig, UpstreamDevnet, SLOTS_PER_EPOCH};
 pub use node::{ClContext, DevnetArtifacts, ElContext, NodeContext, VcContext};
 pub use ports::{NodePorts, BASE_PORT};
 pub use snapshot::{
-    DevnetSnapshot, EpochRow, ForkStatus, NodeSnapshot, ProcessSnapshot, ProcessState, SlotRow,
-    SlotStatus,
+    DevnetSnapshot, DevnetSummary, EpochRow, ForkStatus, NodeSnapshot, ProcessSnapshot,
+    ProcessState, SlotRow, SlotStatus,
 };
 pub use spec::{parse_specs, total_nodes, RawPair, RawSide, Source};
 pub use types::{AnyClient, ClClient, Detection, ElClient, ElGenesisFlavour, Layer, Runtime};
