@@ -69,7 +69,17 @@ impl LogStream {
 /// What a source answered with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Polled {
-    List(Vec<DevnetSummary>),
+    /// Every devnet the source knows about.
+    ///
+    /// `reachable` is false when the source answered with no daemon behind it.
+    /// An empty list means "nothing is running" in one case and "nothing could
+    /// be running" in the other, and the header has to tell them apart: with no
+    /// daemon at all it would otherwise report a connection that does not
+    /// exist, which is worse than reporting nothing.
+    List {
+        devnets: Vec<DevnetSummary>,
+        reachable: bool,
+    },
     Logs(Vec<String>),
     /// Boxed for the reason the daemon boxes it too: a snapshot dwarfs every
     /// other variant, and an enum is as large as its largest member.
@@ -91,7 +101,7 @@ impl Poll {
 impl Polled {
     fn describe(&self) -> &'static str {
         match self {
-            Polled::List(_) => "a devnet list",
+            Polled::List { .. } => "a devnet list",
             Polled::Logs(_) => "a log tail",
             Polled::Snapshot(_) => "a snapshot",
         }
@@ -159,6 +169,18 @@ pub struct AppState {
     /// out of one clears it, or stopping and restarting a devnet elsewhere
     /// would drag the user out of the picker they deliberately went back to.
     auto_enter: bool,
+    /// Whether anything was actually behind the last answer.
+    ///
+    /// A source with no daemon to ask still answers the list, with nothing in
+    /// it, because "no daemon" and "no devnets" mean the same thing to the
+    /// picker: sit on the empty state and keep asking. They do not mean the
+    /// same thing in the header, which would otherwise report a healthy
+    /// connection to a daemon that is not running.
+    ///
+    /// Starts true and is corrected by the first poll a moment later. The
+    /// alternative, starting false, spends the first frame accusing a daemon
+    /// that is fine of being down.
+    source_reachable: bool,
     /// Why the last refresh failed, if it did.
     ///
     /// Held rather than propagated so a dropped poll degrades to a labelled
@@ -188,6 +210,7 @@ impl AppState {
             logs: Vec::new(),
             log_stream: LogStream::default(),
             auto_enter: false,
+            source_reachable: true,
             error: None,
             stale_refreshes: 0,
         }
@@ -205,6 +228,7 @@ impl AppState {
             logs: Vec::new(),
             log_stream: LogStream::default(),
             auto_enter: true,
+            source_reachable: true,
             error: None,
             stale_refreshes: 0,
         }
@@ -240,7 +264,9 @@ impl AppState {
     /// the terminal in raw mode with the alternate screen still up.
     pub fn apply(&mut self, request: &Poll, polled: Polled) {
         match (request, polled) {
-            (Poll::List, Polled::List(devnets)) => self.set_devnets(devnets),
+            (Poll::List, Polled::List { devnets, reachable }) => {
+                self.set_devnets(devnets, reachable)
+            }
             (Poll::Snapshot(_), Polled::Snapshot(snapshot)) => self.update(*snapshot),
             (Poll::Logs { .. }, Polled::Logs(lines)) => self.logs = lines,
             (request, polled) => self.set_error(format!(
@@ -262,6 +288,11 @@ impl AppState {
         self.error.as_deref()
     }
 
+    /// Whether the last answer had a live source behind it.
+    pub fn source_reachable(&self) -> bool {
+        self.source_reachable
+    }
+
     /// How many refreshes in a row have failed.
     pub fn stale_refreshes(&self) -> u32 {
         self.stale_refreshes
@@ -274,14 +305,17 @@ impl AppState {
     /// the cursor when a node is renamed.
     pub fn update(&mut self, snapshot: DevnetSnapshot) {
         self.attached = Some(snapshot.name.clone());
+        // A snapshot can only have come from a daemon that answered.
+        self.source_reachable = true;
         self.snapshot = Some(snapshot);
         self.error = None;
         self.stale_refreshes = 0;
         self.clamp_selection();
     }
 
-    fn set_devnets(&mut self, devnets: Vec<DevnetSummary>) {
+    fn set_devnets(&mut self, devnets: Vec<DevnetSummary>, reachable: bool) {
         let was_empty = self.devnets.is_empty();
+        self.source_reachable = reachable;
         self.devnets = devnets;
         self.error = None;
         self.stale_refreshes = 0;
@@ -509,7 +543,13 @@ mod tests {
     }
 
     fn list(state: &mut AppState, devnets: Vec<DevnetSummary>) {
-        state.apply(&Poll::List, Polled::List(devnets));
+        state.apply(
+            &Poll::List,
+            Polled::List {
+                devnets,
+                reachable: true,
+            },
+        );
     }
 
     #[test]
@@ -846,7 +886,13 @@ mod tests {
     #[test]
     fn a_source_answering_the_wrong_question_is_an_error_frame_not_a_panic() {
         let mut app = AppState::new(demo_snapshot());
-        app.apply(&Poll::Snapshot("t1".into()), Polled::List(vec![]));
+        app.apply(
+            &Poll::Snapshot("t1".into()),
+            Polled::List {
+                devnets: vec![],
+                reachable: true,
+            },
+        );
         let error = app.error().expect("the mismatch has to be visible");
         assert!(error.contains("snapshot of 't1'"), "{error}");
         assert!(error.contains("devnet list"), "{error}");

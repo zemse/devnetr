@@ -187,12 +187,15 @@ fn header_identity(state: &AppState) -> Vec<Span<'static>> {
 /// than "down", because a daemon that is up and refusing the request reads
 /// identically from here; the banner underneath carries what it actually said.
 fn connection(state: &AppState) -> Vec<Span<'static>> {
-    let (mark, style) = match state.error() {
-        None => ("connected", f::ok_style()),
-        Some(_) => (
-            "not answering",
-            Style::default().fg(f::BAD).add_modifier(Modifier::BOLD),
-        ),
+    let bad = Style::default().fg(f::BAD).add_modifier(Modifier::BOLD);
+    let (mark, style) = match (state.error(), state.source_reachable()) {
+        (Some(_), _) => ("not answering", bad),
+        // Distinct from "not answering": there is nothing there to answer. A
+        // source with no daemon behind it still returns an empty list rather
+        // than an error, so without this the header would report a healthy
+        // connection to a daemon that does not exist.
+        (None, false) => ("not running", f::muted_style()),
+        (None, true) => ("connected", f::ok_style()),
     };
     vec![
         Span::styled("daemon ", f::muted_style()),

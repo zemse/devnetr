@@ -36,7 +36,10 @@ fn print_screens() {
     };
     picker.apply(
         &dn_tui::Poll::List,
-        dn_tui::Polled::List(vec![dn_tui::demo_summary(), second]),
+        dn_tui::Polled::List {
+            devnets: vec![dn_tui::demo_summary(), second],
+            reachable: true,
+        },
     );
     println!("\n===== PICKER =====\n{}", dump(&picker, 118, 12));
 

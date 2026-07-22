@@ -70,7 +70,13 @@ fn summary(name: &str, band: u16, running: bool) -> DevnetSummary {
 /// A dashboard sitting on the devnet list, as `devnetr` opens with two running.
 fn picking(devnets: Vec<DevnetSummary>) -> AppState {
     let mut state = AppState::picking();
-    state.apply(&Poll::List, Polled::List(devnets));
+    state.apply(
+        &Poll::List,
+        Polled::List {
+            devnets,
+            reachable: true,
+        },
+    );
     state
 }
 
@@ -182,6 +188,39 @@ fn the_header_says_when_the_source_stopped_answering() {
     assert_eq!(color_of(&buffer, "not answering"), Some(Color::Red));
     // ...and the header keeps naming the devnet whose data is now stale.
     assert!(top.contains("glamsterdam-local"), "{top}");
+}
+
+/// "Nothing is running" and "nothing could be running" reach the picker as the
+/// same empty list, because a source with no daemon answers rather than fails.
+/// The header is the one place that has to tell them apart, and reporting a
+/// connection to a daemon that does not exist is the worse of the two errors.
+#[test]
+fn the_header_does_not_claim_a_daemon_that_is_not_running() {
+    let mut state = AppState::picking();
+    state.apply(
+        &Poll::List,
+        Polled::List {
+            devnets: Vec::new(),
+            reachable: false,
+        },
+    );
+
+    let buffer = draw(&state, WIDE);
+    let top = lines(&buffer)[0].clone();
+    assert!(top.contains("daemon not running"), "{top}");
+    assert!(!top.contains("connected"), "{top}");
+
+    // A daemon that starts underneath the dashboard is picked up on the next
+    // poll, without a keypress, which is the whole point of sitting here.
+    state.apply(
+        &Poll::List,
+        Polled::List {
+            devnets: vec![dn_tui::demo_summary()],
+            reachable: true,
+        },
+    );
+    let top = lines(&draw(&state, WIDE))[0].clone();
+    assert!(top.contains("daemon connected"), "{top}");
 }
 
 /// A band other than zero is exactly the case the header exists for: the two

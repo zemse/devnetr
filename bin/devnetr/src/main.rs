@@ -327,7 +327,10 @@ fn watch(start: dn_tui::Start) -> anyhow::Result<()> {
 /// at with no daemon, no chain and no clients built.
 fn demo_source(request: dn_tui::Poll) -> anyhow::Result<dn_tui::Polled> {
     Ok(match request {
-        dn_tui::Poll::List => dn_tui::Polled::List(vec![dn_tui::demo_summary()]),
+        dn_tui::Poll::List => dn_tui::Polled::List {
+            devnets: vec![dn_tui::demo_summary()],
+            reachable: true,
+        },
         dn_tui::Poll::Snapshot(_) => dn_tui::Polled::Snapshot(Box::new(dn_tui::demo_snapshot())),
         dn_tui::Poll::Logs { node, stream, .. } => {
             dn_tui::Polled::Logs(dn_tui::demo_logs(&node, stream))
@@ -383,10 +386,16 @@ impl DaemonSource {
             // still turns up.
             dn_tui::Poll::List => {
                 let Some(conn) = self.conn.as_mut() else {
-                    return Ok(dn_tui::Polled::List(Vec::new()));
+                    return Ok(dn_tui::Polled::List {
+                        devnets: Vec::new(),
+                        reachable: false,
+                    });
                 };
                 match daemon::request(conn, dn_daemon::Request::List)? {
-                    dn_daemon::Response::List { devnets } => Ok(dn_tui::Polled::List(devnets)),
+                    dn_daemon::Response::List { devnets } => Ok(dn_tui::Polled::List {
+                        devnets,
+                        reachable: true,
+                    }),
                     other => anyhow::bail!("expected a devnet list, got {other:?}"),
                 }
             }
