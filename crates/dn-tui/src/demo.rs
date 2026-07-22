@@ -19,6 +19,7 @@ const HEAD_SLOT: u64 = 1155;
 pub fn demo_snapshot() -> DevnetSnapshot {
     DevnetSnapshot {
         name: "glamsterdam-local".into(),
+        band: 0,
         chain_id: 7_088_181,
         genesis_time: 1_763_000_000,
         genesis_validators_root: Some(

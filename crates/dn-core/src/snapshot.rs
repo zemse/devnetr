@@ -223,6 +223,13 @@ pub struct DevnetSummary {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevnetSnapshot {
     pub name: String,
+    /// Port band the devnet's nodes were planned against.
+    ///
+    /// Carried here as well as in [`DevnetSummary`] so anything watching a
+    /// single devnet can say which ports it holds. Without it the dashboard
+    /// would have to keep listing every devnet just to name the band of the one
+    /// already on screen.
+    pub band: u16,
     pub chain_id: u64,
     pub genesis_time: u64,
     pub genesis_validators_root: Option<String>,
@@ -297,6 +304,7 @@ mod tests {
     fn snapshot() -> DevnetSnapshot {
         DevnetSnapshot {
             name: "t1".into(),
+            band: 0,
             chain_id: 7088181,
             genesis_time: 1000,
             genesis_validators_root: None,

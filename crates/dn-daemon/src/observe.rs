@@ -285,6 +285,7 @@ pub fn recent_epochs(
 pub fn chain_wide(
     cfg: &ChainConfig,
     name: &str,
+    band: u16,
     genesis_time: u64,
     nodes: Vec<dn_core::NodeSnapshot>,
 ) -> DevnetSnapshot {
@@ -300,6 +301,7 @@ pub fn chain_wide(
 
     DevnetSnapshot {
         name: name.to_string(),
+        band,
         chain_id: cfg.chain_id,
         genesis_time,
         genesis_validators_root: None,
@@ -565,6 +567,7 @@ mod tests {
             &cfg,
             "t1",
             0,
+            0,
             vec![node("a", 100, 2, true), node("b", 90, 2, true)],
         );
         assert_eq!(snap.head_slot, 100);
@@ -578,6 +581,7 @@ mod tests {
         let snap = chain_wide(
             &cfg,
             "t1",
+            0,
             0,
             vec![node("a", 100, 5, true), node("b", 100, 3, true)],
         );
@@ -593,6 +597,7 @@ mod tests {
             &cfg,
             "t1",
             0,
+            0,
             vec![node("a", 100, 5, true), node("dead", 0, 0, false)],
         );
         assert_eq!(snap.finalized_epoch, 5);
@@ -601,7 +606,7 @@ mod tests {
 
     #[test]
     fn an_empty_devnet_snapshots_without_panicking() {
-        let snap = chain_wide(&ChainConfig::default(), "t1", 0, vec![]);
+        let snap = chain_wide(&ChainConfig::default(), "t1", 0, 0, vec![]);
         assert_eq!(snap.head_slot, 0);
         assert_eq!(snap.finalized_epoch, 0);
         assert!(!snap.is_finalizing());

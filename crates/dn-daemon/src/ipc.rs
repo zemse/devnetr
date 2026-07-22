@@ -343,7 +343,7 @@ mod tests {
         let (mut client, mut server) = pair();
         let snapshot = dn_core::DevnetSnapshot {
             name: "t1".into(),
-            ..crate::observe::chain_wide(&dn_core::ChainConfig::default(), "t1", 0, vec![])
+            ..crate::observe::chain_wide(&dn_core::ChainConfig::default(), "t1", 0, 0, vec![])
         };
         server
             .send(&Response::Snapshot {

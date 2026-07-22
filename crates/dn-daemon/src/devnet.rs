@@ -396,6 +396,7 @@ pub fn snapshot(devnet: &mut Devnet) -> dn_core::DevnetSnapshot {
     let mut snapshot = crate::observe::chain_wide(
         &devnet.chain,
         &devnet.name,
+        devnet.band,
         devnet.chain.genesis_time,
         nodes,
     );
