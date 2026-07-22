@@ -50,6 +50,13 @@
       reported zero validators, both history tables were always empty, and an
       attached dashboard locked out every other command.
 - [x] **Slots and epochs tables**, with proposers attributed to nodes.
+- [x] **A dashboard that survives having no devnet.** Bare `devnetr` prints help
+      when nothing is running, watches the one devnet that is whatever it is
+      called, and offers a picker for several. `devnetr tui` always opens, and
+      its empty state keeps polling, so a devnet started elsewhere appears on
+      its own. A header on every screen carries the devnet, its port band and
+      whether the daemon is answering, and the node detail screen tails that
+      node's cl, el or vc log.
 
 ## Next
 
@@ -62,7 +69,9 @@
 - [ ] **Reap orphans on daemon startup.** The daemon owning the processes
       fixes this going forward, but a `kill -9` of the daemon itself still
       leaves clients holding ports. Record pids per devnet and sweep at start.
-- [ ] `logs`, `restart`, and binary swap on a running node.
+- [ ] A `logs` command, `restart`, and binary swap on a running node. The
+      dashboard tails a log now, but only the selected node's, and only while
+      its detail screen is open.
 - [ ] **The daemon forgets devnets when it exits.** State is in memory only, so
       a restart stops everything and the directories are left behind. Persist
       enough to re-adopt them.
@@ -71,8 +80,9 @@
 
 - **Container advertise address is `host.docker.internal`**, a hostname, and
   devp2p enode URLs want an IP. Mixed host/container devnets will not peer.
-- **`ProcessSnapshot` carries no exit code or log tail**, so a crashed process
-  shows as `crashed` with a restart count and no reason.
+- **`ProcessSnapshot` carries no exit code**, so a crashed process shows as
+  `crashed` with a restart count and no status. The log tail beside it usually
+  says why, but the snapshot itself does not.
 - **`SlotRow::proposer` names the node, not the validator**, so the slots table
   says which node missed but not which of its validators.
 - **`chainspec.json` EIP lists are a snapshot** of devnet-7's published file. A
