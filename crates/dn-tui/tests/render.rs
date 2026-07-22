@@ -131,6 +131,73 @@ fn entering_a_devnet_from_the_picker_draws_it_once_its_snapshot_lands() {
     assert!(back.contains("t1") && back.contains("t2"), "{back}");
 }
 
+/// Every screen has to answer "which devnet am I looking at, on which ports,
+/// and is this still live" without the user changing screens to find out.
+#[test]
+fn the_header_names_the_devnet_its_band_and_the_daemon_on_every_screen() {
+    let mut state = AppState::new(demo_snapshot());
+    for screen in [
+        Screen::Overview,
+        Screen::Nodes,
+        Screen::NodeDetail,
+        Screen::Picker,
+    ] {
+        match screen {
+            Screen::Nodes => {
+                state.on_key(KeyCode::Char('2').into());
+            }
+            Screen::NodeDetail => {
+                state.on_key(KeyCode::Enter.into());
+            }
+            Screen::Picker => {
+                state.on_key(KeyCode::Esc.into());
+                state.on_key(KeyCode::Esc.into());
+                state.on_key(KeyCode::Esc.into());
+            }
+            Screen::Overview => {}
+        }
+        assert_eq!(state.screen(), screen);
+
+        let top = lines(&draw(&state, WIDE))[0].clone();
+        assert!(top.contains("daemon connected"), "{screen:?}: {top}");
+        if screen == Screen::Picker {
+            continue;
+        }
+        assert!(top.contains("glamsterdam-local"), "{screen:?}: {top}");
+        assert!(top.contains("band 0"), "{screen:?}: {top}");
+        assert!(top.contains("ports 30000"), "{screen:?}: {top}");
+    }
+}
+
+#[test]
+fn the_header_says_when_the_source_stopped_answering() {
+    let mut state = AppState::new(demo_snapshot());
+    let buffer = draw(&state, WIDE);
+    assert_eq!(color_of(&buffer, "connected"), Some(Color::Green));
+
+    state.set_error("connection refused".into());
+    let buffer = draw(&state, WIDE);
+    let top = lines(&buffer)[0].clone();
+    assert!(top.contains("not answering"), "{top}");
+    assert_eq!(color_of(&buffer, "not answering"), Some(Color::Red));
+    // ...and the header keeps naming the devnet whose data is now stale.
+    assert!(top.contains("glamsterdam-local"), "{top}");
+}
+
+/// A band other than zero is exactly the case the header exists for: the two
+/// devnets are otherwise identical on screen.
+#[test]
+fn the_header_shows_a_second_devnets_own_band() {
+    let mut snapshot = demo_snapshot();
+    snapshot.name = "t2".into();
+    snapshot.band = 1;
+    let state = AppState::new(snapshot);
+
+    let top = lines(&draw(&state, WIDE))[0].clone();
+    assert!(top.contains("t2 · band 1"), "{top}");
+    assert!(top.contains("ports 30320"), "{top}");
+}
+
 #[test]
 fn overview_shows_the_headline_chain_numbers() {
     let state = AppState::new(demo_snapshot());

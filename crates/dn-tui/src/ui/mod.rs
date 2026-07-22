@@ -42,7 +42,7 @@ pub fn render(frame: &mut Frame, state: &AppState) {
     ])
     .areas(area);
 
-    frame.render_widget(tab_bar(state), tabs);
+    frame.render_widget(header(state, tabs.width), tabs);
     if let Some(message) = state.error() {
         frame.render_widget(stale_banner(message, state.stale_refreshes()), banner);
     }
@@ -102,7 +102,34 @@ fn stale_banner(message: &str, missed: u32) -> Paragraph<'static> {
     ]))
 }
 
-fn tab_bar(state: &AppState) -> Paragraph<'static> {
+/// The one row that is on every screen: which devnet this is, which ports it
+/// holds, and whether what is below is still live.
+///
+/// The band earns its place because two devnets are laid out identically apart
+/// from it. Without the band on screen, a node's ports are the only way to tell
+/// which devnet a window is showing, and by then you are reading a table to
+/// answer a question the header should have.
+fn header(state: &AppState, width: u16) -> Paragraph<'static> {
+    let left = header_identity(state);
+    let right = connection(state);
+    let used: usize = left
+        .iter()
+        .chain(right.iter())
+        .map(|s| s.content.chars().count())
+        .sum();
+
+    let mut spans = left;
+    // Right-aligned by padding, since a Paragraph draws one continuous line.
+    // Too narrow to fit both means the connection state is what gets clipped,
+    // which is why it is the part that also has a banner.
+    spans.push(Span::raw(
+        " ".repeat((width as usize).saturating_sub(used).max(1)),
+    ));
+    spans.extend(right);
+    Paragraph::new(Line::from(spans))
+}
+
+fn header_identity(state: &AppState) -> Vec<Span<'static>> {
     let selected = Style::default()
         .fg(f::LABEL)
         .add_modifier(Modifier::BOLD | Modifier::REVERSED);
@@ -119,25 +146,59 @@ fn tab_bar(state: &AppState) -> Paragraph<'static> {
         " devnetr ",
         Style::default().fg(f::OK).add_modifier(Modifier::BOLD),
     )];
-    if state.attached().is_some() {
-        spans.push(tab(Screen::Overview, "1 overview"));
-        spans.push(Span::raw(" "));
-        spans.push(tab(Screen::Nodes, "2 nodes"));
-    } else {
+    let Some(name) = state.attached() else {
         spans.push(Span::styled(" devnets ", selected));
-    }
+        spans.push(Span::styled(
+            match state.devnets().len() {
+                0 => "  none running".to_string(),
+                n => format!("  {n} running"),
+            },
+            f::muted_style(),
+        ));
+        return spans;
+    };
+
+    spans.push(tab(Screen::Overview, "1 overview"));
+    spans.push(Span::raw(" "));
+    spans.push(tab(Screen::Nodes, "2 nodes"));
     spans.push(Span::raw("  "));
     spans.push(Span::styled(
-        state.attached().unwrap_or("no devnet").to_string(),
+        name.to_string(),
         Style::default().fg(f::LABEL),
     ));
     if let Some(snap) = state.snapshot() {
         spans.push(Span::styled(
-            format!(" · chain {}", snap.chain_id),
+            format!(
+                " · band {} · ports {} · chain {}",
+                snap.band,
+                dn_core::NodePorts::for_band(snap.band, 0).el_p2p,
+                snap.chain_id
+            ),
             f::muted_style(),
         ));
     }
-    Paragraph::new(Line::from(spans))
+    spans
+}
+
+/// Whether the source answered the last poll.
+///
+/// A frozen dashboard has two very different causes, and this is the one that
+/// is devnetr's fault rather than the chain's. Worded as "not answering" rather
+/// than "down", because a daemon that is up and refusing the request reads
+/// identically from here; the banner underneath carries what it actually said.
+fn connection(state: &AppState) -> Vec<Span<'static>> {
+    let (mark, style) = match state.error() {
+        None => ("connected", f::ok_style()),
+        Some(_) => (
+            "not answering",
+            Style::default().fg(f::BAD).add_modifier(Modifier::BOLD),
+        ),
+    };
+    vec![
+        Span::styled("daemon ", f::muted_style()),
+        Span::styled(mark, style),
+        Span::raw(" "),
+    ]
 }
 
 fn key_hints(screen: Screen) -> Paragraph<'static> {
@@ -199,7 +260,7 @@ fn compact(state: &AppState) -> Paragraph<'static> {
     let (into, per) = state.epoch_progress();
     Paragraph::new(vec![
         Line::from(Span::styled(
-            snap.name.clone(),
+            format!("{} b{}", snap.name, snap.band),
             Style::default().fg(f::LABEL).add_modifier(Modifier::BOLD),
         )),
         Line::from(format!("ep {} {}/{}", snap.current_epoch(), into, per)),
