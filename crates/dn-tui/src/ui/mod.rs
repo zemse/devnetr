@@ -218,6 +218,7 @@ fn key_hints(screen: Screen) -> Paragraph<'static> {
         ],
         Screen::NodeDetail => &[
             ("j/k", "node"),
+            ("l", "cl/el/vc log"),
             ("esc", "back"),
             ("tab", "overview"),
             ("q/ctrl-c", "quit"),

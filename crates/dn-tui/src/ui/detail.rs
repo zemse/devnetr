@@ -26,14 +26,54 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState, snap: &DevnetSnap
     };
     let chain_head = snap.head_slot;
 
-    let [top, endpoints] =
-        Layout::vertical([Constraint::Min(3), Constraint::Length(5)]).areas(area);
+    // The two fixed heights are what the panels above need exactly, so every
+    // row left over goes to the log. It is the only pane here that gets more
+    // useful the more of it there is.
+    let [top, endpoints, logs] = Layout::vertical([
+        Constraint::Length(IDENTITY_HEIGHT),
+        Constraint::Length(5),
+        Constraint::Min(0),
+    ])
+    .areas(area);
     let [identity, processes] =
         Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(top);
 
     frame.render_widget(identity_panel(node, chain_head), identity);
     frame.render_widget(process_panel(node), processes);
     frame.render_widget(endpoint_panel(node), endpoints);
+    frame.render_widget(
+        log_panel(&node.node_id, state, logs.height.saturating_sub(2) as usize),
+        logs,
+    );
+}
+
+/// The identity panel's eleven fields plus its border.
+const IDENTITY_HEIGHT: u16 = 13;
+
+/// The tail of one of the node's three logs.
+///
+/// One pane rather than three, because a screen with room for three tails has
+/// room for none of them, and the interesting one changes with what you are
+/// debugging: a chain that will not progress is a beacon node question, a chain
+/// that will not start is usually an execution one.
+fn log_panel(node_id: &str, state: &AppState, rows: usize) -> Paragraph<'static> {
+    let stream = state.log_stream();
+    let title = format!(" logs · {node_id}-{} · l switches ", stream.as_str());
+
+    let lines: Vec<Line<'static>> = if state.logs().is_empty() {
+        vec![Line::from(Span::styled("no output yet", f::muted_style()))]
+    } else {
+        // Newest at the bottom, the way a terminal writes them, so the pane
+        // shows its end rather than its beginning.
+        state
+            .logs()
+            .iter()
+            .skip(state.logs().len().saturating_sub(rows))
+            .map(|line| Line::from(Span::raw(line.clone())))
+            .collect()
+    };
+
+    Paragraph::new(lines).block(Block::bordered().title(title))
 }
 
 fn identity_panel(node: &NodeSnapshot, chain_head: u64) -> Paragraph<'static> {

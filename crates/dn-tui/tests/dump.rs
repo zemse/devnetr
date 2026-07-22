@@ -45,5 +45,13 @@ fn print_screens() {
     state.on_key(crossterm::event::KeyCode::Char('2').into());
     println!("\n===== NODES =====\n{}", dump(&state, 118, 20));
     state.on_key(crossterm::event::KeyCode::Enter.into());
+    let logs = state.requests()[1].clone();
+    let dn_tui::Poll::Logs { node, stream, .. } = logs.clone() else {
+        panic!("the detail screen tails a log");
+    };
+    state.apply(
+        &logs,
+        dn_tui::Polled::Logs(dn_tui::demo_logs(&node, stream)),
+    );
     println!("\n===== DETAIL =====\n{}", dump(&state, 118, 30));
 }

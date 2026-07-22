@@ -20,12 +20,57 @@ pub enum Poll {
     List,
     /// One devnet's current state.
     Snapshot(String),
+    /// The tail of one process's log file.
+    Logs {
+        devnet: String,
+        node: String,
+        stream: LogStream,
+        /// How many lines from the end. Asked for rather than left to the
+        /// source, so where the log is read from stays the source's business
+        /// and how much of it is shown stays the dashboard's.
+        lines: usize,
+    },
+}
+
+/// How much of a log the detail screen keeps in hand.
+///
+/// More than fits on screen, so scrollback is there the moment the pane learns
+/// to scroll, and small enough that a poll a second costs nothing.
+pub const LOG_TAIL_LINES: usize = 200;
+
+/// Which of a node's three processes the log pane is showing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LogStream {
+    /// The beacon node, where a devnet that is not progressing says so first.
+    #[default]
+    Cl,
+    El,
+    Vc,
+}
+
+impl LogStream {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            LogStream::Cl => "cl",
+            LogStream::El => "el",
+            LogStream::Vc => "vc",
+        }
+    }
+
+    fn next(self) -> LogStream {
+        match self {
+            LogStream::Cl => LogStream::El,
+            LogStream::El => LogStream::Vc,
+            LogStream::Vc => LogStream::Cl,
+        }
+    }
 }
 
 /// What a source answered with.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Polled {
     List(Vec<DevnetSummary>),
+    Logs(Vec<String>),
     /// Boxed for the reason the daemon boxes it too: a snapshot dwarfs every
     /// other variant, and an enum is as large as its largest member.
     Snapshot(Box<DevnetSnapshot>),
@@ -36,6 +81,9 @@ impl Poll {
         match self {
             Poll::List => "the devnet list".to_string(),
             Poll::Snapshot(name) => format!("a snapshot of '{name}'"),
+            Poll::Logs { node, stream, .. } => {
+                format!("the {} log of '{node}'", stream.as_str())
+            }
         }
     }
 }
@@ -44,6 +92,7 @@ impl Polled {
     fn describe(&self) -> &'static str {
         match self {
             Polled::List(_) => "a devnet list",
+            Polled::Logs(_) => "a log tail",
             Polled::Snapshot(_) => "a snapshot",
         }
     }
@@ -100,6 +149,10 @@ pub struct AppState {
     selected: usize,
     /// Index into `devnets`, the picker's cursor.
     picked: usize,
+    /// The tail of the selected node's log, as of the last poll.
+    logs: Vec<String>,
+    /// Which process's log the detail screen is showing.
+    log_stream: LogStream,
     /// Whether the first devnet to appear should be entered without a keypress.
     ///
     /// True only while the dashboard has never had a devnet to show. Backing
@@ -132,6 +185,8 @@ impl AppState {
             screen: Screen::Overview,
             selected: 0,
             picked: 0,
+            logs: Vec::new(),
+            log_stream: LogStream::default(),
             auto_enter: false,
             error: None,
             stale_refreshes: 0,
@@ -147,6 +202,8 @@ impl AppState {
             screen: Screen::Picker,
             selected: 0,
             picked: 0,
+            logs: Vec::new(),
+            log_stream: LogStream::default(),
             auto_enter: true,
             error: None,
             stale_refreshes: 0,
@@ -154,11 +211,26 @@ impl AppState {
     }
 
     /// What the source should be asked for, given where the user is.
-    pub fn request(&self) -> Poll {
-        match &self.attached {
-            Some(name) => Poll::Snapshot(name.clone()),
-            None => Poll::List,
+    ///
+    /// More than one thing on the detail screen, which wants a log tail as well
+    /// as the numbers. Ordered, and applied in order, so a failure part way
+    /// through leaves the earlier answers in place.
+    pub fn requests(&self) -> Vec<Poll> {
+        let Some(name) = &self.attached else {
+            return vec![Poll::List];
+        };
+        let mut requests = vec![Poll::Snapshot(name.clone())];
+        if self.screen == Screen::NodeDetail {
+            if let Some(node) = self.selected_node() {
+                requests.push(Poll::Logs {
+                    devnet: name.clone(),
+                    node: node.node_id.clone(),
+                    stream: self.log_stream,
+                    lines: LOG_TAIL_LINES,
+                });
+            }
         }
+        requests
     }
 
     /// Take a source's answer to [`AppState::request`].
@@ -170,6 +242,7 @@ impl AppState {
         match (request, polled) {
             (Poll::List, Polled::List(devnets)) => self.set_devnets(devnets),
             (Poll::Snapshot(_), Polled::Snapshot(snapshot)) => self.update(*snapshot),
+            (Poll::Logs { .. }, Polled::Logs(lines)) => self.logs = lines,
             (request, polled) => self.set_error(format!(
                 "asked the source for {} and got {}",
                 request.describe(),
@@ -247,6 +320,15 @@ impl AppState {
         self.snapshot.as_ref()?.nodes.get(self.selected)
     }
 
+    /// The selected node's log tail, oldest line first.
+    pub fn logs(&self) -> &[String] {
+        &self.logs
+    }
+
+    pub fn log_stream(&self) -> LogStream {
+        self.log_stream
+    }
+
     pub fn picked_index(&self) -> usize {
         self.picked
     }
@@ -309,6 +391,12 @@ impl AppState {
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
             KeyCode::Home | KeyCode::Char('g') => self.set_selection(0),
             KeyCode::End | KeyCode::Char('G') => self.set_selection(self.last_selectable()),
+            // The three logs are one pane rather than three, because a node
+            // detail screen with room for three tails has room for none.
+            KeyCode::Char('l') if self.screen == Screen::NodeDetail => {
+                self.log_stream = self.log_stream.next();
+                self.logs.clear();
+            }
             KeyCode::Enter if self.screen == Screen::Picker => self.enter(self.picked),
             // Detail is a drill-down from the list, so it opens from there and
             // only when there is a node under the cursor.
@@ -376,7 +464,16 @@ impl AppState {
     fn set_selection(&mut self, index: usize) {
         match self.screen {
             Screen::Picker => self.picked = index.min(self.last_picked()),
-            _ => self.selected = index.min(self.last_index()),
+            _ => {
+                let next = index.min(self.last_index());
+                if next != self.selected {
+                    // These lines belong to the node being left, and showing
+                    // them under another node's title is worse than a blank
+                    // pane for the one poll it takes to replace them.
+                    self.logs.clear();
+                }
+                self.selected = next;
+            }
         }
     }
 
@@ -560,13 +657,13 @@ mod tests {
     #[test]
     fn an_empty_dashboard_asks_for_the_list_and_a_watching_one_for_a_snapshot() {
         let mut app = AppState::picking();
-        assert_eq!(app.request(), Poll::List);
+        assert_eq!(app.requests(), [Poll::List]);
 
         list(&mut app, vec![summary("a", 0), summary("b", 1)]);
-        assert_eq!(app.request(), Poll::List, "the picker still lists");
+        assert_eq!(app.requests(), [Poll::List], "the picker still lists");
 
         app.on_key(KeyCode::Enter.into());
-        assert_eq!(app.request(), Poll::Snapshot("a".into()));
+        assert_eq!(app.requests(), [Poll::Snapshot("a".into())]);
     }
 
     /// The whole point of the empty state: a devnet started in another terminal
@@ -630,7 +727,7 @@ mod tests {
         list(&mut app, vec![]);
         app.on_key(KeyCode::Enter.into());
         assert_eq!(app.screen(), Screen::Picker);
-        assert_eq!(app.request(), Poll::List);
+        assert_eq!(app.requests(), [Poll::List]);
     }
 
     #[test]
@@ -648,7 +745,7 @@ mod tests {
         assert_eq!(app.screen(), Screen::Picker);
         assert!(app.attached().is_none());
         assert!(app.snapshot().is_none(), "stale numbers must not linger");
-        assert_eq!(app.request(), Poll::List);
+        assert_eq!(app.requests(), [Poll::List]);
 
         // Everything stopping and one devnet coming back must not yank the user
         // out of the picker they chose.
@@ -681,6 +778,65 @@ mod tests {
         for key in [KeyCode::Char('1'), KeyCode::Char('2'), KeyCode::Tab] {
             app.on_key(key.into());
             assert_eq!(app.screen(), Screen::Picker, "{key:?} left the picker");
+        }
+    }
+
+    /// The detail screen is the only one that wants two answers, and the log it
+    /// wants has to follow both the cursor and the stream key.
+    #[test]
+    fn the_detail_screen_asks_for_the_selected_nodes_log() {
+        let mut app = AppState::new(demo_snapshot());
+        assert_eq!(app.requests().len(), 1, "only the detail screen tails");
+
+        app.on_key(KeyCode::Char('2').into());
+        app.on_key(KeyCode::Enter.into());
+        let node = app.selected_node().unwrap().node_id.clone();
+        assert_eq!(
+            app.requests()[1],
+            Poll::Logs {
+                devnet: "glamsterdam-local".into(),
+                node: node.clone(),
+                stream: LogStream::Cl,
+                lines: LOG_TAIL_LINES,
+            }
+        );
+
+        app.apply(
+            &app.requests()[1].clone(),
+            Polled::Logs(vec!["INFO synced".into()]),
+        );
+        assert_eq!(app.logs(), ["INFO synced"]);
+
+        app.on_key(KeyCode::Char('l').into());
+        assert_eq!(app.log_stream(), LogStream::El);
+        assert!(
+            app.logs().is_empty(),
+            "the beacon node's lines must not sit under the execution title"
+        );
+
+        // ...and the same when the cursor moves to another node.
+        app.apply(
+            &app.requests()[1].clone(),
+            Polled::Logs(vec!["INFO imported".into()]),
+        );
+        app.on_key(KeyCode::Char('j').into());
+        assert!(app.logs().is_empty());
+        let Poll::Logs { node: next, .. } = app.requests()[1].clone() else {
+            panic!("the detail screen must still be tailing");
+        };
+        assert_ne!(next, node);
+    }
+
+    /// Cycling has to come back round, or the pane can only be opened on the
+    /// beacon log once.
+    #[test]
+    fn the_log_stream_cycles_through_all_three() {
+        let mut app = AppState::new(demo_snapshot());
+        app.on_key(KeyCode::Char('2').into());
+        app.on_key(KeyCode::Enter.into());
+        for expected in [LogStream::El, LogStream::Vc, LogStream::Cl] {
+            app.on_key(KeyCode::Char('l').into());
+            assert_eq!(app.log_stream(), expected);
         }
     }
 

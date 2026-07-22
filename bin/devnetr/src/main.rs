@@ -329,6 +329,9 @@ fn demo_source(request: dn_tui::Poll) -> anyhow::Result<dn_tui::Polled> {
     Ok(match request {
         dn_tui::Poll::List => dn_tui::Polled::List(vec![dn_tui::demo_summary()]),
         dn_tui::Poll::Snapshot(_) => dn_tui::Polled::Snapshot(Box::new(dn_tui::demo_snapshot())),
+        dn_tui::Poll::Logs { node, stream, .. } => {
+            dn_tui::Polled::Logs(dn_tui::demo_logs(&node, stream))
+        }
     })
 }
 
@@ -354,6 +357,22 @@ impl DaemonSource {
     }
 
     fn ask(&mut self, request: dn_tui::Poll) -> anyhow::Result<dn_tui::Polled> {
+        // Logs are files this process can open: the daemon writes them under
+        // the same DN_HOME, so putting a megabyte of client output through the
+        // socket every second would buy nothing.
+        if let dn_tui::Poll::Logs {
+            devnet,
+            node,
+            stream,
+            lines,
+        } = &request
+        {
+            let path = paths::devnet_dir(devnet)
+                .join("logs")
+                .join(format!("{node}-{}.log", stream.as_str()));
+            return Ok(dn_tui::Polled::Logs(dn_daemon::proc::tail(&path, *lines)));
+        }
+
         if self.conn.is_none() {
             self.conn = daemon::connect_existing()?;
         }
@@ -382,6 +401,7 @@ impl DaemonSource {
                     other => anyhow::bail!("expected a snapshot, got {other:?}"),
                 }
             }
+            dn_tui::Poll::Logs { .. } => unreachable!("answered above, without a daemon"),
         }
     }
 }

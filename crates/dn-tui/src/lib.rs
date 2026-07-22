@@ -24,8 +24,8 @@ use crossterm::terminal::{
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-pub use app::{Action, AppState, Poll, Polled, Screen};
-pub use demo::{demo_snapshot, demo_summary};
+pub use app::{Action, AppState, LogStream, Poll, Polled, Screen, LOG_TAIL_LINES};
+pub use demo::{demo_logs, demo_snapshot, demo_summary};
 pub use ui::render;
 
 /// How often the snapshot source is asked for fresh data. One slot is 12s on a
@@ -68,9 +68,10 @@ where
     // or a named devnet that is not running, should fail as a plain CLI error
     // rather than a blank alternate screen. Answering "no devnets" is not a
     // failure, and lands on the empty state like any other frame.
-    let request = state.request();
-    let first = poll(request.clone())?;
-    state.apply(&request, first);
+    for request in state.requests() {
+        let first = poll(request.clone())?;
+        state.apply(&request, first);
+    }
 
     let mut terminal = init_terminal()?;
     let result = event_loop(&mut terminal, &mut state, &mut poll);
@@ -91,14 +92,14 @@ where
                 // Windows reports press and release; acting on both would move
                 // the selection twice per keystroke.
                 if key.kind == KeyEventKind::Press {
-                    let before = state.request();
+                    let before = state.requests();
                     if state.on_key(key) == Action::Quit {
                         return Ok(());
                     }
                     // Entering or leaving a devnet changes the question, and
                     // waiting out the refresh interval to ask it would leave
                     // the new screen blank for up to a second.
-                    if state.request() != before {
+                    if state.requests() != before {
                         refresh(state, poll);
                         last_refresh = Instant::now();
                     }
@@ -123,10 +124,16 @@ fn refresh<F>(state: &mut AppState, poll: &mut F)
 where
     F: FnMut(Poll) -> Result<Polled>,
 {
-    let request = state.request();
-    match poll(request.clone()) {
-        Ok(polled) => state.apply(&request, polled),
-        Err(e) => state.set_error(format!("{e:#}")),
+    for request in state.requests() {
+        match poll(request.clone()) {
+            Ok(polled) => state.apply(&request, polled),
+            // Stopping at the first failure keeps one dead poll from counting
+            // as several against the staleness banner.
+            Err(e) => {
+                state.set_error(format!("{e:#}"));
+                return;
+            }
+        }
     }
 }
 

@@ -5,6 +5,7 @@
 //! unreadable. `dn logs <node>` tails these.
 
 use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -153,11 +154,48 @@ impl Drop for Process {
     }
 }
 
+/// How much of the end of a log is read at a time when looking for `n` lines.
+const TAIL_CHUNK: u64 = 16 * 1024;
+
 /// Read the last `n` lines of a file, tolerating a missing one.
+///
+/// Seeks from the end and grows the window rather than reading the file, which
+/// it used to do. A client that has been up an hour writes a log measured in
+/// hundreds of megabytes, and the dashboard tails one every second while a node
+/// detail screen is open.
 pub fn tail(path: &Path, n: usize) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(path) else {
+    if n == 0 {
+        return Vec::new();
+    }
+    let Ok(mut file) = File::open(path) else {
         return Vec::new();
     };
+    let Ok(len) = file.seek(SeekFrom::End(0)) else {
+        return Vec::new();
+    };
+
+    let mut window = 0u64;
+    let mut buf = Vec::new();
+    while window < len {
+        window = (window + TAIL_CHUNK).min(len);
+        if file.seek(SeekFrom::Start(len - window)).is_err() {
+            return Vec::new();
+        }
+        buf = vec![0; window as usize];
+        if file.read_exact(&mut buf).is_err() {
+            return Vec::new();
+        }
+        // One more newline than asked for, because the window almost certainly
+        // starts mid-line and that fragment is not a line anyone wants to read.
+        // Having n whole ones after it is what makes the fragment droppable.
+        if buf.iter().filter(|b| **b == b'\n').count() > n {
+            break;
+        }
+    }
+
+    // Lossy because a window boundary can split a multibyte character, and only
+    // the fragment at the front can be affected, which is dropped anyway.
+    let text = String::from_utf8_lossy(&buf);
     let lines: Vec<&str> = text.lines().collect();
     lines
         .iter()
@@ -263,6 +301,38 @@ mod tests {
     #[test]
     fn tailing_a_missing_log_is_empty_not_an_error() {
         assert!(tail(Path::new("/definitely/not/here.log"), 10).is_empty());
+    }
+
+    /// The dashboard tails a live log every second, so this reads from the end
+    /// in chunks. The seam between chunks is where that goes wrong: a window
+    /// that lands mid-line must not hand back half a line as if it were one.
+    #[test]
+    fn tailing_reads_whole_lines_from_the_end_of_a_long_log() {
+        let log = tmp_log("tail");
+        std::fs::remove_file(&log).ok();
+        let body: String = (0..20_000).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(&log, &body).unwrap();
+        assert!(
+            body.len() as u64 > TAIL_CHUNK,
+            "the test needs several chunks"
+        );
+
+        let got = tail(&log, 3);
+        assert_eq!(got, ["line 19997", "line 19998", "line 19999"]);
+        assert_eq!(tail(&log, 1), ["line 19999"]);
+        assert!(tail(&log, 0).is_empty());
+
+        // Asking for more than the file holds is the whole file, not a panic.
+        assert_eq!(tail(&log, 50_000).len(), 20_000);
+        std::fs::remove_file(&log).ok();
+    }
+
+    #[test]
+    fn tailing_a_log_with_no_trailing_newline_keeps_the_last_line() {
+        let log = tmp_log("partial");
+        std::fs::write(&log, "first\nsecond").unwrap();
+        assert_eq!(tail(&log, 2), ["first", "second"]);
+        std::fs::remove_file(&log).ok();
     }
 
     #[test]

@@ -55,6 +55,24 @@ pub fn demo_summary() -> DevnetSummary {
     }
 }
 
+/// A plausible log tail, so `--demo` shows the pane doing its job rather than
+/// an empty box.
+#[doc(hidden)]
+pub fn demo_logs(node: &str, stream: crate::LogStream) -> Vec<String> {
+    let what = match stream {
+        crate::LogStream::Cl => {
+            "INFO Synced   slot: 1155, block: 0xb4c5\u{2026}, epoch: 36, peers: 3"
+        }
+        crate::LogStream::El => {
+            "INFO Imported new potential chain segment number=1014882 hash=0x8f21\u{2026}"
+        }
+        crate::LogStream::Vc => "INFO Successfully published attestations slot: 1155, count: 64",
+    };
+    (0..12)
+        .map(|i| format!("2025-11-13T02:13:{:02}Z {node} {what}", 20 + i))
+        .collect()
+}
+
 fn forks() -> Vec<ForkStatus> {
     let activated = |name: &str, epoch: u64| ForkStatus {
         name: name.into(),

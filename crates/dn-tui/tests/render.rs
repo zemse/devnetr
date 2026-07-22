@@ -368,6 +368,66 @@ fn enter_opens_node_detail_and_esc_returns() {
     assert!(back.contains("lighthouse-reth-1") && back.contains("teku-besu-1"));
 }
 
+/// The point of the detail screen is answering "why is this node unhappy", and
+/// the answer is almost always in its log rather than in its counters.
+#[test]
+fn node_detail_tails_the_selected_processs_log() {
+    let mut state = AppState::new(demo_snapshot());
+    state.on_key(KeyCode::Char('2').into());
+    state.on_key(KeyCode::Enter.into());
+
+    let empty = text(&draw(&state, WIDE));
+    assert!(empty.contains("no output yet"), "{empty}");
+    assert!(empty.contains("lighthouse-reth-1-cl"), "{empty}");
+    assert!(
+        empty.contains("l cl/el/vc log"),
+        "the key is not advertised"
+    );
+
+    let request = state.requests()[1].clone();
+    state.apply(
+        &request,
+        Polled::Logs(vec![
+            "INFO Synced slot: 1155".into(),
+            "WARN Low peer count".into(),
+        ]),
+    );
+    let out = text(&draw(&state, WIDE));
+    assert!(out.contains("INFO Synced slot: 1155"), "{out}");
+    assert!(out.contains("WARN Low peer count"), "{out}");
+
+    state.on_key(KeyCode::Char('l').into());
+    let switched = text(&draw(&state, WIDE));
+    assert!(switched.contains("lighthouse-reth-1-el"), "{switched}");
+    assert!(
+        !switched.contains("INFO Synced slot: 1155"),
+        "the beacon node lines survived the switch:\n{switched}"
+    );
+}
+
+/// A node that has been up a while has more log than pane, and the end of it is
+/// the part worth reading.
+#[test]
+fn the_log_pane_shows_the_newest_lines_not_the_oldest() {
+    let mut state = AppState::new(demo_snapshot());
+    state.on_key(KeyCode::Char('2').into());
+    state.on_key(KeyCode::Enter.into());
+
+    let request = state.requests()[1].clone();
+    let lines: Vec<String> = (0..200).map(|i| format!("line {i}")).collect();
+    state.apply(&request, Polled::Logs(lines));
+
+    let out = text(&draw(&state, WIDE));
+    assert!(
+        out.contains("line 199"),
+        "the newest line is missing:\n{out}"
+    );
+    assert!(
+        !out.contains("line 0 "),
+        "the oldest line is on screen:\n{out}"
+    );
+}
+
 #[test]
 fn selection_moves_with_j_and_k_and_clamps() {
     let mut state = AppState::new(demo_snapshot());
