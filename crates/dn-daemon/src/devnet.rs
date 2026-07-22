@@ -10,8 +10,7 @@
 //! 4. start one node with no bootnodes, read its address back, then start the
 //!    rest pointing at it
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::supervisor::{self, NodeProcesses};
 use dn_adapters::{Executable, ResolvedPair};
@@ -68,24 +67,32 @@ pub struct Devnet {
     pub slots: Vec<dn_core::SlotRow>,
 }
 
-/// Build every distinct client the plan needs, once each.
+/// Build every distinct executable the plan needs, once each.
 ///
-/// Two nodes running the same client share a binary, so building per node would
-/// repeat the slowest step in the whole flow for no reason.
-pub fn build_all(pairs: &[ResolvedPair], quiet: bool) -> anyhow::Result<HashMap<String, PathBuf>> {
+/// Deduplicated by the executable itself, not by client name: two nodes running
+/// the same client from different source trees are two distinct binaries and
+/// both must be built. Building per node would repeat the slowest step in the
+/// whole flow for no reason, but collapsing distinct trees would silently drop
+/// one, so the key is the [`Executable`].
+///
+/// The runnable path each build produces is not returned. It is already known
+/// per node before the build runs (it is the executable's host path, carried on
+/// every [`crate::plan::PlannedNode`]), so there is nothing to hand back: this
+/// exists to compile the trees and to fail early if an expected binary is
+/// missing.
+pub fn build_all(pairs: &[ResolvedPair], quiet: bool) -> anyhow::Result<()> {
     let mut wanted: Vec<(String, &Executable)> = Vec::new();
     for pair in pairs {
         for (name, exe) in [
             (pair.cl.client.to_string(), &pair.cl.executable),
             (pair.el.client.to_string(), &pair.el.executable),
         ] {
-            if !wanted.iter().any(|(n, e)| *n == name && *e == exe) {
+            if !wanted.iter().any(|(_, e)| *e == exe) {
                 wanted.push((name, exe));
             }
         }
     }
 
-    let mut built = HashMap::new();
     for (name, exe) in wanted {
         let Some(path) =
             crate::build::ensure(exe, quiet).map_err(|e| anyhow::anyhow!("{name}: {e}"))?
@@ -93,9 +100,9 @@ pub fn build_all(pairs: &[ResolvedPair], quiet: bool) -> anyhow::Result<HashMap<
             continue;
         };
 
-        // prysm's validator is a separate binary. The supervisor looks it up as
-        // `<client>-validator`, and without this it silently falls back to the
-        // beacon binary, which then rejects the validator's arguments.
+        // prysm's validator is a separate binary sitting beside the beacon one.
+        // The supervisor derives its path the same way at spawn time; verify it
+        // exists now so a missing one fails the build rather than the start.
         if let Ok(client) = name.parse::<dn_core::ClClient>() {
             if let Some(vc) = dn_adapters::cl_adapter(client).validator_binary_beside(&path) {
                 if !vc.is_file() {
@@ -104,12 +111,10 @@ pub fn build_all(pairs: &[ResolvedPair], quiet: bool) -> anyhow::Result<HashMap<
                         vc.display()
                     );
                 }
-                built.insert(format!("{name}-validator"), vc);
             }
         }
-        built.insert(name, path);
     }
-    Ok(built)
+    Ok(())
 }
 
 /// Anything in the plan devnetr cannot start.
@@ -163,7 +168,7 @@ pub fn create(
     pairs: &[ResolvedPair],
     base: &ChainConfig,
     quiet: bool,
-) -> anyhow::Result<(Devnet, HashMap<String, PathBuf>, Vec<PlannedNode>)> {
+) -> anyhow::Result<(Devnet, Vec<PlannedNode>)> {
     let dir = dn_core::paths::devnet_dir(name);
     if dir.exists() {
         anyhow::bail!(
@@ -192,7 +197,7 @@ pub fn create(
     if !quiet {
         eprintln!("building clients");
     }
-    let binaries = build_all(pairs, quiet)?;
+    build_all(pairs, quiet)?;
 
     let split = validator_split(&planned, base.validator_count);
     let mut chain = dn_genesis::resolve_chain(base, &split);
@@ -221,7 +226,6 @@ pub fn create(
             epochs: std::collections::BTreeMap::new(),
             slots: Vec::new(),
         },
-        binaries,
         planned,
     ))
 }
@@ -248,28 +252,24 @@ pub fn artifacts_in(dir: &Path, chain_id: u64) -> DevnetArtifacts {
 /// executables are already built: what is left is the part that crosses the
 /// socket to the daemon, and a `PlannedNode` carries build information that
 /// only the CLI ever needed.
-pub fn start(
-    devnet: &mut Devnet,
-    planned: &[NodeContext],
-    binaries: &HashMap<String, PathBuf>,
-) -> anyhow::Result<()> {
+pub fn start(devnet: &mut Devnet, planned: &[NodeContext]) -> anyhow::Result<()> {
     let log_dir = dn_core::paths::devnet_dir(&devnet.name).join("logs");
     std::fs::create_dir_all(&log_dir)?;
 
     let mut nodes: Vec<NodeProcesses> = planned
         .iter()
-        .map(|ctx| supervisor::processes_for(ctx, binaries, &log_dir))
+        .map(|ctx| supervisor::processes_for(ctx, &log_dir))
         .collect::<anyhow::Result<_>>()?;
 
     if nodes.is_empty() {
         anyhow::bail!("nothing to start");
     }
 
-    // geth and erigon cannot start on an empty datadir.
+    // geth and erigon cannot start on an empty datadir. init_el is a no-op for
+    // clients that need no init pass, so every node's own binary is handed to
+    // it unconditionally.
     for node in &nodes {
-        if let Some(binary) = binaries.get(node.ctx.el.client.as_str()) {
-            supervisor::init_el(&node.ctx, binary)?;
-        }
+        supervisor::init_el(&node.ctx, &node.ctx.el_bin)?;
     }
 
     // Phase one: the bootstrap node, which has nobody to dial yet.

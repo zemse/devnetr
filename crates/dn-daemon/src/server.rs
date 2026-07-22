@@ -16,7 +16,7 @@
 
 use std::collections::HashMap;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -92,9 +92,8 @@ impl Daemon {
                 band,
                 chain,
                 nodes,
-                binaries,
             } => {
-                self.start(&name, band, *chain, &nodes, &binaries)?;
+                self.start(&name, band, *chain, &nodes)?;
                 Ok(Response::Ok)
             }
 
@@ -161,7 +160,6 @@ impl Daemon {
         band: u16,
         chain: ChainConfig,
         nodes: &[NodeContext],
-        binaries: &HashMap<String, PathBuf>,
     ) -> anyhow::Result<()> {
         // Reserve the name before releasing either lock, so a second `up` for
         // the same name loses here rather than halfway through binding ports.
@@ -211,7 +209,7 @@ impl Daemon {
 
         // Started outside the lock: this takes seconds, and holding the map
         // would stall every `ls` and every TUI refresh for the duration.
-        crate::devnet::start(&mut devnet, nodes, binaries)?;
+        crate::devnet::start(&mut devnet, nodes)?;
 
         self.devnets
             .lock()

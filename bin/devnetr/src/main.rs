@@ -235,7 +235,7 @@ fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::
     // Building and genesis stay here rather than crossing to the daemon. A
     // cold client build is minutes of compiler output that belongs on the
     // screen the user is watching, not forwarded frame by frame over a socket.
-    let (devnet, binaries, planned) = dn_daemon::devnet::create(name, band, &pairs, &base, false)?;
+    let (devnet, planned) = dn_daemon::devnet::create(name, band, &pairs, &base, false)?;
 
     eprintln!(
         "starting {} node(s), genesis at {}",
@@ -253,7 +253,6 @@ fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::
             band,
             chain: Box::new(devnet.chain.clone()),
             nodes: nodes.clone(),
-            binaries,
         },
     )?;
 

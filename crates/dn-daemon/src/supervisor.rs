@@ -6,8 +6,6 @@
 //! ordering is the whole reason the supervisor exists rather than the planner
 //! just spawning everything at once.
 
-use std::collections::HashMap;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use dn_core::{NodeContext, NodeSnapshot, ProcessSnapshot, ProcessState, Runtime};
@@ -109,24 +107,27 @@ fn process_snapshot(p: &Process, runtime: Runtime) -> ProcessSnapshot {
     }
 }
 
-/// Build the process list for one node from its context and resolved binaries.
+/// Build the process list for one node from its context.
 ///
-/// `binaries` maps a client name to the executable [`crate::build`] produced.
-/// Container-run processes are not handled here yet.
+/// Each side's binary rides on the [`NodeContext`] itself ([`NodeContext::el_bin`]
+/// and [`NodeContext::cl_bin`]), resolved per node so two nodes running the same
+/// client from different trees launch their own binaries. Container-run
+/// processes are not handled here yet.
 pub fn processes_for(
     ctx: &NodeContext,
-    binaries: &HashMap<String, PathBuf>,
     log_dir: &std::path::Path,
 ) -> anyhow::Result<NodeProcesses> {
     let el_adapter = dn_adapters::el_adapter(ctx.el.client);
     let cl_adapter = dn_adapters::cl_adapter(ctx.cl.client);
 
-    let el_bin = binaries
-        .get(ctx.el.client.as_str())
-        .ok_or_else(|| anyhow::anyhow!("no binary for {}", ctx.el.client))?;
-    let cl_bin = binaries
-        .get(ctx.cl.client.as_str())
-        .ok_or_else(|| anyhow::anyhow!("no binary for {}", ctx.cl.client))?;
+    if ctx.el_bin.as_os_str().is_empty() {
+        anyhow::bail!("no binary for {}", ctx.el.client);
+    }
+    if ctx.cl_bin.as_os_str().is_empty() {
+        anyhow::bail!("no binary for {}", ctx.cl.client);
+    }
+    let el_bin = &ctx.el_bin;
+    let cl_bin = &ctx.cl_bin;
 
     let el = Process::new(
         format!("{}/el", ctx.node_id),
@@ -146,13 +147,14 @@ pub fn processes_for(
         .and_then(|vc_ctx| cl_adapter.validator_argv(vc_ctx))
         .map(|args| {
             // prysm is the only client whose validator is a genuinely separate
-            // binary; the rest reuse the beacon one with a subcommand.
-            let bin = binaries
-                .get(&format!("{}-validator", ctx.cl.client))
-                .unwrap_or(cl_bin);
+            // binary, sitting beside the beacon one; the rest reuse the beacon
+            // binary with a subcommand.
+            let bin = cl_adapter
+                .validator_binary_beside(cl_bin)
+                .unwrap_or_else(|| cl_bin.clone());
             Process::new(
                 format!("{}/vc", ctx.node_id),
-                bin,
+                &bin,
                 args,
                 log_dir.join(format!("{}-vc.log", ctx.node_id)),
             )
@@ -245,6 +247,7 @@ pub fn crashed(nodes: &[NodeProcesses]) -> Vec<String> {
 mod tests {
     use super::*;
     use dn_core::{ChainConfig, ClContext, DevnetArtifacts, ElContext, NodePorts};
+    use std::path::PathBuf;
 
     fn artifacts() -> DevnetArtifacts {
         let dir = PathBuf::from("/tmp/dn/devnets/t1");
@@ -300,22 +303,16 @@ mod tests {
             el,
             cl,
             vc: None,
+            el_bin: PathBuf::from("/bin/echo"),
+            cl_bin: PathBuf::from("/bin/echo"),
         }
     }
 
     fn nodes() -> Vec<NodeProcesses> {
-        let mut binaries = HashMap::new();
-        binaries.insert("geth".to_string(), PathBuf::from("/bin/echo"));
-        binaries.insert("lighthouse".to_string(), PathBuf::from("/bin/echo"));
         let log_dir = std::env::temp_dir().join("dn-sup-test");
         (0..3)
             .map(|i| {
-                processes_for(
-                    &ctx(i, &format!("lighthouse-geth-{}", i + 1)),
-                    &binaries,
-                    &log_dir,
-                )
-                .unwrap()
+                processes_for(&ctx(i, &format!("lighthouse-geth-{}", i + 1)), &log_dir).unwrap()
             })
             .collect()
     }
@@ -388,8 +385,11 @@ mod tests {
 
     #[test]
     fn a_missing_binary_is_refused_at_wiring_time() {
-        let binaries = HashMap::new();
-        let err = processes_for(&ctx(0, "n1"), &binaries, std::path::Path::new("/tmp"))
+        // An empty binary path is how an unresolved (or image) side reaches the
+        // supervisor; it must be refused rather than launched as an empty exec.
+        let mut ctx = ctx(0, "n1");
+        ctx.el_bin = PathBuf::new();
+        let err = processes_for(&ctx, std::path::Path::new("/tmp"))
             .unwrap_err()
             .to_string();
         assert!(err.contains("no binary for"), "{err}");

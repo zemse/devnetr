@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// This is the only value a connection is allowed to refuse on, so it must
 /// change when and only when compatibility actually breaks.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 
 /// Identity of one devnetr build.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

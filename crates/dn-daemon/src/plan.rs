@@ -136,6 +136,15 @@ pub fn plan(
                 extra_args: vec![],
             });
 
+            // The runnable host path is known now, before the build runs: a
+            // build's artifact path is where its output will land, and a plain
+            // binary's is itself. Carrying it per node is what lets two trees of
+            // the same client launch their own binaries rather than colliding on
+            // a name-keyed lookup. Image sides never reach here; they are
+            // rejected before a devnet starts.
+            let el_bin = pair.el.executable.host_path().cloned().unwrap_or_default();
+            let cl_bin = pair.cl.executable.host_path().cloned().unwrap_or_default();
+
             nodes.push(PlannedNode {
                 ctx: NodeContext {
                     node_id,
@@ -143,6 +152,8 @@ pub fn plan(
                     el,
                     cl,
                     vc,
+                    el_bin,
+                    cl_bin,
                 },
                 cl_exe: pair.cl.executable.clone(),
                 el_exe: pair.el.executable.clone(),

@@ -164,6 +164,16 @@ pub struct NodeContext {
     pub el: ElContext,
     pub cl: ClContext,
     pub vc: Option<VcContext>,
+    /// The resolved host binary this node's execution client runs.
+    ///
+    /// Carried per node rather than looked up by client name, because two nodes
+    /// can run the same client from different source trees (a worktree and the
+    /// canonical checkout), which must launch different binaries.
+    pub el_bin: PathBuf,
+    /// The resolved host binary this node's beacon node runs. When the validator
+    /// client is a separate binary (prysm), it is derived from this one's
+    /// location rather than carried separately.
+    pub cl_bin: PathBuf,
 }
 
 impl NodeContext {

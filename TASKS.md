@@ -93,6 +93,11 @@
 - **reth is built without its `jit` feature.** The default set needs a system
   LLVM matching revmc, which is not a reasonable thing to require. Anyone
   benchmarking the JIT has to build reth by hand.
+- **Two reth nodes in one devnet collide on discv5.** reth ignores the discv5
+  UDP port devnetr assigns and defaults to 30303, so the second reth dies at
+  startup with an `AddrInUse` on the discovery socket. `crates/dn-adapters/src/el/reth.rs`
+  needs to pass the assigned discovery port. Workaround for now: use geth, or a
+  single reth.
 - **lodestar needs node and a pinned pnpm**, which `doctor --fix` installs
   under `$DN_HOME/tools/node` rather than touching the machine's pnpm.
 - **geth and erigon derive different genesis hashes** from the same

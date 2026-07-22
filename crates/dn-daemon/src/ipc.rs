@@ -71,10 +71,11 @@ pub enum Request {
         /// second devnet aiming at the same ports.
         band: u16,
         chain: Box<dn_core::ChainConfig>,
+        /// Every node's full context, including the resolved host binary each
+        /// side runs. The binaries ride on the contexts rather than a separate
+        /// name-keyed map, so two nodes running the same client from different
+        /// source trees launch their own binaries.
         nodes: Vec<dn_core::NodeContext>,
-        /// Client name to executable, including the `<client>-validator`
-        /// entries for the clients whose validator is a separate binary.
-        binaries: std::collections::HashMap<String, PathBuf>,
     },
     /// One devnet's current state.
     Snapshot { name: String },
