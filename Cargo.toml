@@ -31,7 +31,11 @@ serde_yaml = "0.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process", "fs", "sync", "signal"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-clap = { version = "4", features = ["derive"] }
+# `wrap_help` is what makes clap read the real terminal width. Without it clap
+# assumes 100 columns, so a long option description overflows an 80-column
+# terminal and the soft-wrapped remainder lands at column 0, under a block whose
+# descriptions are aligned far to the right. It reads as broken indentation.
+clap = { version = "4", features = ["derive", "wrap_help"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
 hex = "0.4"
 rand = "0.8"

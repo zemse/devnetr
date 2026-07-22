@@ -30,6 +30,7 @@ struct Cli {
 enum Command {
     /// Show the nodes, ports and argv a spec would produce, without starting.
     Plan {
+        /// Spec tokens, e.g. `lighthouse:reth lighthouse:geth:2`.
         specs: Vec<String>,
         /// Reproduce a published devnet's chain config instead of a fresh one.
         #[arg(long)]
@@ -40,6 +41,7 @@ enum Command {
     },
     /// Start a devnet and watch it in the dashboard.
     Up {
+        /// Spec tokens, e.g. `lighthouse:reth lighthouse:geth:2`.
         specs: Vec<String>,
         /// Start without opening the dashboard.
         #[arg(long)]
