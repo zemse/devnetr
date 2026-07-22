@@ -19,11 +19,19 @@ struct Cli {
     specs: Vec<String>,
 
     /// Devnet name.
-    #[arg(long, short, global = true, default_value = "t1")]
-    name: String,
+    #[arg(long, short)]
+    name: Option<String>,
 
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+/// The devnet a command works on when nothing says otherwise.
+const DEFAULT_NAME: &str = "t1";
+
+/// What `-n` meant, with the default filled in.
+fn or_default(name: &Option<String>) -> &str {
+    name.as_deref().unwrap_or(DEFAULT_NAME)
 }
 
 #[derive(Subcommand)]
@@ -32,6 +40,9 @@ enum Command {
     Plan {
         /// Spec tokens, e.g. `lighthouse:reth lighthouse:geth:2`.
         specs: Vec<String>,
+        /// Devnet name.
+        #[arg(long, short)]
+        name: Option<String>,
         /// Reproduce a published devnet's chain config instead of a fresh one.
         #[arg(long)]
         from_devnet: Option<String>,
@@ -43,6 +54,9 @@ enum Command {
     Up {
         /// Spec tokens, e.g. `lighthouse:reth lighthouse:geth:2`.
         specs: Vec<String>,
+        /// Devnet name.
+        #[arg(long, short)]
+        name: Option<String>,
         /// Start without opening the dashboard.
         #[arg(long)]
         no_tui: bool,
@@ -52,6 +66,9 @@ enum Command {
     },
     /// Open the dashboard.
     Tui {
+        /// Devnet name. Without it the dashboard picks, or lists what is running.
+        #[arg(long, short)]
+        name: Option<String>,
         /// Render a sample devnet, for looking at the layout without running one.
         #[arg(long)]
         demo: bool,
@@ -69,9 +86,17 @@ enum Command {
     /// List the devnets the daemon is running.
     Ls,
     /// Stop a devnet, keeping its directory.
-    Stop,
+    Stop {
+        /// Devnet name.
+        #[arg(long, short)]
+        name: Option<String>,
+    },
     /// Stop a devnet and delete its directory.
-    Rm,
+    Rm {
+        /// Devnet name.
+        #[arg(long, short)]
+        name: Option<String>,
+    },
     /// Inspect or control the daemon.
     Daemon {
         #[command(subcommand)]
@@ -98,24 +123,26 @@ fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
         None if cli.specs.is_empty() => cmd_tui(false, &cli.name),
-        None => cmd_up(&cli.specs, &cli.name, false, false),
+        None => cmd_up(&cli.specs, or_default(&cli.name), false, false),
         Some(Command::Up {
             specs,
+            name,
             no_tui,
             rebuild,
-        }) => cmd_up(&specs, &cli.name, no_tui, rebuild),
+        }) => cmd_up(&specs, or_default(&name), no_tui, rebuild),
         Some(Command::Plan {
             specs,
+            name,
             from_devnet,
             argv,
-        }) => cmd_plan(&specs, &cli.name, from_devnet.as_deref(), argv),
-        Some(Command::Tui { demo }) => cmd_tui(demo, &cli.name),
+        }) => cmd_plan(&specs, or_default(&name), from_devnet.as_deref(), argv),
+        Some(Command::Tui { name, demo }) => cmd_tui(demo, &name),
         Some(Command::Clients) => cmd_clients(),
         Some(Command::Doctor { fix }) => cmd_doctor(fix),
         Some(Command::Version) => cmd_version(),
         Some(Command::Ls) => cmd_ls(),
-        Some(Command::Stop) => cmd_stop(&cli.name),
-        Some(Command::Rm) => cmd_rm(&cli.name),
+        Some(Command::Stop { name }) => cmd_stop(or_default(&name)),
+        Some(Command::Rm { name }) => cmd_rm(or_default(&name)),
         Some(Command::Daemon { action }) => cmd_daemon(action),
     }
 }
@@ -234,11 +261,11 @@ fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::
     attach(name)
 }
 
-fn cmd_tui(demo: bool, name: &str) -> anyhow::Result<()> {
+fn cmd_tui(demo: bool, name: &Option<String>) -> anyhow::Result<()> {
     if demo {
         return dn_tui::run(|| Ok(dn_tui::demo_snapshot()));
     }
-    attach(name)
+    attach(or_default(name))
 }
 
 /// Render a devnet the daemon is running.
