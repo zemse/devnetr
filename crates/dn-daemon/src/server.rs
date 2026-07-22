@@ -89,11 +89,12 @@ impl Daemon {
 
             Request::Start {
                 name,
+                band,
                 chain,
                 nodes,
                 binaries,
             } => {
-                self.start(&name, *chain, &nodes, &binaries)?;
+                self.start(&name, band, *chain, &nodes, &binaries)?;
                 Ok(Response::Ok)
             }
 
@@ -142,6 +143,7 @@ impl Daemon {
                 }
                 DevnetSummary {
                     name: d.name.clone(),
+                    band: d.band,
                     nodes: d.nodes.len(),
                     running: crate::supervisor::all_running(&d.nodes),
                     started_at: d.started_at,
@@ -156,6 +158,7 @@ impl Daemon {
     fn start(
         &self,
         name: &str,
+        band: u16,
         chain: ChainConfig,
         nodes: &[NodeContext],
         binaries: &HashMap<String, PathBuf>,
@@ -167,6 +170,18 @@ impl Daemon {
             let mut starting = self.starting.lock().unwrap();
             if devnets.contains_key(name) {
                 anyhow::bail!("devnet '{name}' is already running");
+            }
+            // The CLI picks the band from a `List` and then spends minutes
+            // building before it gets here, so another devnet can take the band
+            // in between. Checked under the same lock as the name: the ports
+            // are already baked into every context by now, and the alternative
+            // is a client failing to bind with no clue which devnet took it.
+            if let Some(other) = devnets.values().find(|d| d.band == band) {
+                anyhow::bail!(
+                    "devnet '{name}' was planned for port band {band}, which devnet '{}' \
+                     is using; `devnetr up` again to replan against a free one",
+                    other.name
+                );
             }
             if !starting.insert(name.to_string()) {
                 anyhow::bail!("devnet '{name}' is already starting");
@@ -181,6 +196,7 @@ impl Daemon {
 
         let mut devnet = Devnet {
             name: name.to_string(),
+            band,
             chain: chain.clone(),
             artifacts: crate::devnet::artifacts_in(
                 &dn_core::paths::devnet_dir(name),

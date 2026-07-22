@@ -23,11 +23,18 @@ pub struct PlannedNode {
 /// split; the second pass, after genesis, has the real ranges.
 pub fn plan(
     name: &str,
+    band: u16,
     pairs: &[ResolvedPair],
     cfg: &ChainConfig,
     artifacts: DevnetArtifacts,
     assignments: &[dn_genesis::NodeValidators],
 ) -> anyhow::Result<Vec<PlannedNode>> {
+    if band > NodePorts::max_band() {
+        anyhow::bail!(
+            "devnet '{name}' was given port band {band}, but only {} exist",
+            NodePorts::bands()
+        );
+    }
     let mut nodes = Vec::new();
     let mut index: u16 = 0;
 
@@ -41,8 +48,8 @@ pub fn plan(
         for _ in 0..pair.count {
             if index > NodePorts::max_index() {
                 anyhow::bail!(
-                    "devnet '{name}' needs more than {} nodes, which would run past the \
-                     usable port range",
+                    "devnet '{name}' needs more than {} nodes, which is as many as one \
+                     devnet's port band holds",
                     NodePorts::max_index() + 1
                 );
             }
@@ -50,7 +57,7 @@ pub fn plan(
             *n += 1;
             let node_id = format!("{base}-{n}");
 
-            let ports = NodePorts::for_index(index);
+            let ports = NodePorts::for_band(band, index);
             let node_dir = dn_core::paths::node_dir(name, &node_id);
 
             let el_runtime = pair.el.executable.runtime();
@@ -197,7 +204,15 @@ mod tests {
     fn plan_from(tokens: &[&str]) -> Vec<PlannedNode> {
         let specs = parse_specs(tokens).unwrap();
         let resolved = resolve_all(&specs, None, false).unwrap();
-        plan("t1", &resolved, &ChainConfig::default(), artifacts(), &[]).unwrap()
+        plan(
+            "t1",
+            0,
+            &resolved,
+            &ChainConfig::default(),
+            artifacts(),
+            &[],
+        )
+        .unwrap()
     }
 
     #[test]
@@ -321,7 +336,58 @@ mod tests {
     fn refuses_to_plan_past_the_port_range() {
         let specs = parse_specs([format!("lighthouse:geth:{}", u16::MAX)]).unwrap();
         let resolved = resolve_all(&specs, None, false).unwrap();
-        let err = plan("big", &resolved, &ChainConfig::default(), artifacts(), &[]).unwrap_err();
-        assert!(err.to_string().contains("port range"), "{err}");
+        let err = plan(
+            "big",
+            0,
+            &resolved,
+            &ChainConfig::default(),
+            artifacts(),
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("more than"), "{err}");
+    }
+
+    #[test]
+    fn refuses_a_band_that_does_not_exist() {
+        let specs = parse_specs(["lighthouse:geth"]).unwrap();
+        let resolved = resolve_all(&specs, None, false).unwrap();
+        let err = plan(
+            "far",
+            NodePorts::max_band() + 1,
+            &resolved,
+            &ChainConfig::default(),
+            artifacts(),
+            &[],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("port band"), "{err}");
+    }
+
+    /// The band has to reach the ports, not just the signature. This caught the
+    /// threading being inert: every argument was in place while the allocation
+    /// still asked for band 0, so two devnets would have collided exactly as
+    /// before with nothing failing to say so.
+    #[test]
+    fn a_bands_ports_do_not_overlap_another_bands() {
+        let specs = parse_specs(["lighthouse:geth:2"]).unwrap();
+        let resolved = resolve_all(&specs, None, false).unwrap();
+        let cfg = ChainConfig::default();
+
+        let ports_of = |band| -> Vec<u16> {
+            plan("d", band, &resolved, &cfg, artifacts(), &[])
+                .unwrap()
+                .iter()
+                .flat_map(|n| n.ctx.el.ports.all())
+                .collect()
+        };
+
+        let first = ports_of(0);
+        let second = ports_of(1);
+        assert!(
+            !first.iter().any(|p| second.contains(p)),
+            "band 0 {first:?} overlaps band 1 {second:?}"
+        );
+        assert_eq!(first[0], dn_core::ports::BASE_PORT, "band 0 must not move");
     }
 }

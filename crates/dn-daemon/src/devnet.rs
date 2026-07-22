@@ -31,6 +31,13 @@ pub struct EpochTally {
 /// Everything a running devnet needs to keep track of.
 pub struct Devnet {
     pub name: String,
+    /// Which port band this devnet's nodes were planned against.
+    ///
+    /// Held so the daemon can refuse a second devnet on the same band. The
+    /// ports are already baked into every `NodeContext` by the time the daemon
+    /// sees them, so without this it has no way to notice two devnets aiming at
+    /// the same numbers until the clients fail to bind.
+    pub band: u16,
     pub chain: ChainConfig,
     /// Kept so a restart can re-read the same genesis without regenerating it.
     #[allow(dead_code)]
@@ -152,6 +159,7 @@ pub fn validator_split(nodes: &[PlannedNode], total: u64) -> Vec<dn_genesis::Nod
 /// Create a devnet: resolve, build, generate genesis, and plan.
 pub fn create(
     name: &str,
+    band: u16,
     pairs: &[ResolvedPair],
     base: &ChainConfig,
     quiet: bool,
@@ -167,7 +175,7 @@ pub fn create(
     // Plan against a placeholder so the node ids exist, since the validator
     // split is keyed by node id and genesis needs it.
     let placeholder = artifacts_in(&dir, base.chain_id);
-    let planned = plan::plan(name, pairs, base, placeholder, &[])?;
+    let planned = plan::plan(name, band, pairs, base, placeholder, &[])?;
 
     // Before the build, not after: a client devnetr cannot start is not worth
     // compiling first.
@@ -199,11 +207,12 @@ pub fn create(
 
     // Re-plan against the real artifacts, so every context points at the files
     // that now exist rather than the placeholder paths.
-    let planned = plan::plan(name, pairs, &chain, artifacts.clone(), &split)?;
+    let planned = plan::plan(name, band, pairs, &chain, artifacts.clone(), &split)?;
 
     Ok((
         Devnet {
             name: name.to_string(),
+            band,
             chain,
             artifacts,
             nodes: Vec::new(),
@@ -515,7 +524,7 @@ mod tests {
         let specs = parse_specs(tokens).unwrap();
         let resolved = dn_adapters::resolve_all(&specs, None, false).unwrap();
         let artifacts = artifacts_in(Path::new("/tmp/dn/devnets/t1"), 1);
-        plan::plan("t1", &resolved, &ChainConfig::default(), artifacts, &[]).unwrap()
+        plan::plan("t1", 0, &resolved, &ChainConfig::default(), artifacts, &[]).unwrap()
     }
 
     #[test]

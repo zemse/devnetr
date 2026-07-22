@@ -155,6 +155,36 @@ fn resolve(specs: &[String], rebuild: bool) -> anyhow::Result<Vec<dn_adapters::R
     dn_adapters::resolve_all(&parsed, workspace.as_ref(), rebuild)
 }
 
+/// The lowest port band no running devnet is using.
+///
+/// Asked of the daemon rather than tracked locally, because the daemon is the
+/// only thing that knows what is actually up. With no daemon running there is
+/// nothing to collide with, so band 0 keeps the common single-devnet case on
+/// the ports it has always used.
+///
+/// This is advisory. Minutes of client builds happen between here and `Start`,
+/// so the daemon checks again under its own lock before it commits.
+fn free_band() -> anyhow::Result<u16> {
+    let Some(mut conn) = daemon::connect_existing()? else {
+        return Ok(0);
+    };
+    let dn_daemon::Response::List { devnets } =
+        daemon::request(&mut conn, dn_daemon::Request::List)?
+    else {
+        anyhow::bail!("expected a devnet list from the daemon");
+    };
+
+    let taken: std::collections::HashSet<u16> = devnets.iter().map(|d| d.band).collect();
+    (0..dn_core::NodePorts::bands())
+        .find(|b| !taken.contains(b))
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "all {} port bands are in use; stop a devnet first",
+                dn_core::NodePorts::bands()
+            )
+        })
+}
+
 fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::Result<()> {
     let missing = dn_genesis::tools::missing();
     if !missing.is_empty() {
@@ -166,11 +196,12 @@ fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::
 
     let pairs = resolve(specs, rebuild)?;
     let base = ChainConfig::default();
+    let band = free_band()?;
 
     // Building and genesis stay here rather than crossing to the daemon. A
     // cold client build is minutes of compiler output that belongs on the
     // screen the user is watching, not forwarded frame by frame over a socket.
-    let (devnet, binaries, planned) = dn_daemon::devnet::create(name, &pairs, &base, false)?;
+    let (devnet, binaries, planned) = dn_daemon::devnet::create(name, band, &pairs, &base, false)?;
 
     eprintln!(
         "starting {} node(s), genesis at {}",
@@ -185,6 +216,7 @@ fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::
         &mut conn,
         dn_daemon::Request::Start {
             name: name.to_string(),
+            band,
             chain: Box::new(devnet.chain.clone()),
             nodes: nodes.clone(),
             binaries,
@@ -328,9 +360,13 @@ fn cmd_plan(
         );
     }
 
+    // The same band `up` would choose, so a plan shows the ports you would
+    // actually get rather than band 0's every time.
+    let band = free_band()?;
     let dir = paths::devnet_dir(name);
     let nodes = dn_daemon::plan::plan(
         name,
+        band,
         &pairs,
         &cfg,
         dn_daemon::devnet::artifacts_in(&dir, cfg.chain_id),

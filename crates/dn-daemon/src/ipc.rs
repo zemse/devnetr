@@ -62,6 +62,9 @@ pub enum Request {
     /// terminal and none of them want to be streamed over a socket.
     Start {
         name: String,
+        /// Port band the plan was built against, so the daemon can refuse a
+        /// second devnet aiming at the same ports.
+        band: u16,
         chain: Box<dn_core::ChainConfig>,
         nodes: Vec<dn_core::NodeContext>,
         /// Client name to executable, including the `<client>-validator`
@@ -106,6 +109,10 @@ pub enum Response {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DevnetSummary {
     pub name: String,
+    /// Port band this devnet holds. The CLI picks the lowest free one from a
+    /// `List` before it plans, which is the only reason two devnets can be up
+    /// at the same time.
+    pub band: u16,
     pub nodes: usize,
     pub running: bool,
     /// Seconds since the unix epoch.
