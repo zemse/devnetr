@@ -5,11 +5,55 @@
 //! this struct.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use dn_core::{DevnetSnapshot, NodeSnapshot};
+use dn_core::{DevnetSnapshot, DevnetSummary, NodeSnapshot};
+
+/// What the dashboard wants from its source next.
+///
+/// The dashboard asks for different things at different moments, so the source
+/// cannot simply be "a function returning a snapshot": on the picker there may
+/// be no devnet to snapshot at all, and there is no snapshot that can express
+/// that. The source stays ignorant of where the data comes from, which is what
+/// keeps `--demo` working.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Poll {
+    /// Every devnet that is running.
+    List,
+    /// One devnet's current state.
+    Snapshot(String),
+}
+
+/// What a source answered with.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Polled {
+    List(Vec<DevnetSummary>),
+    /// Boxed for the reason the daemon boxes it too: a snapshot dwarfs every
+    /// other variant, and an enum is as large as its largest member.
+    Snapshot(Box<DevnetSnapshot>),
+}
+
+impl Poll {
+    fn describe(&self) -> String {
+        match self {
+            Poll::List => "the devnet list".to_string(),
+            Poll::Snapshot(name) => format!("a snapshot of '{name}'"),
+        }
+    }
+}
+
+impl Polled {
+    fn describe(&self) -> &'static str {
+        match self {
+            Polled::List(_) => "a devnet list",
+            Polled::Snapshot(_) => "a snapshot",
+        }
+    }
+}
 
 /// Which screen is in front.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Screen {
+    /// The devnets that are running, and the empty state when there are none.
+    Picker,
     #[default]
     Overview,
     Nodes,
@@ -19,6 +63,7 @@ pub enum Screen {
 impl Screen {
     pub fn title(&self) -> &'static str {
         match self {
+            Screen::Picker => "devnets",
             Screen::Overview => "overview",
             Screen::Nodes => "nodes",
             Screen::NodeDetail => "node detail",
@@ -34,14 +79,33 @@ pub enum Action {
     Quit,
 }
 
-/// Everything the renderer needs: one snapshot plus where the user is.
+/// Everything the renderer needs: what the source last said plus where the user
+/// is.
 #[derive(Clone, Debug)]
 pub struct AppState {
-    snapshot: DevnetSnapshot,
+    /// The devnets the source last listed, which is what the picker draws.
+    devnets: Vec<DevnetSummary>,
+    /// The devnet on screen. Absent on the picker, and for the frame between
+    /// entering a devnet and its first snapshot arriving.
+    snapshot: Option<DevnetSnapshot>,
+    /// Which devnet the snapshot polls name.
+    ///
+    /// Held apart from the snapshot because it outlives it: a devnet that has
+    /// stopped answering still has to be named, both in the header and in the
+    /// next poll.
+    attached: Option<String>,
     screen: Screen,
     /// Index into `snapshot.nodes`, always clamped to a valid row when there is
     /// at least one node.
     selected: usize,
+    /// Index into `devnets`, the picker's cursor.
+    picked: usize,
+    /// Whether the first devnet to appear should be entered without a keypress.
+    ///
+    /// True only while the dashboard has never had a devnet to show. Backing
+    /// out of one clears it, or stopping and restarting a devnet elsewhere
+    /// would drag the user out of the picker they deliberately went back to.
+    auto_enter: bool,
     /// Why the last refresh failed, if it did.
     ///
     /// Held rather than propagated so a dropped poll degrades to a labelled
@@ -52,13 +116,65 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Watching one devnet.
     pub fn new(snapshot: DevnetSnapshot) -> Self {
+        let mut state = AppState::attaching(snapshot.name.clone());
+        state.snapshot = Some(snapshot);
+        state
+    }
+
+    /// Attached to a devnet whose first snapshot has not arrived yet.
+    pub fn attaching(name: String) -> Self {
         AppState {
-            snapshot,
+            devnets: Vec::new(),
+            snapshot: None,
+            attached: Some(name),
             screen: Screen::Overview,
             selected: 0,
+            picked: 0,
+            auto_enter: false,
             error: None,
             stale_refreshes: 0,
+        }
+    }
+
+    /// On the picker, with nothing listed yet.
+    pub fn picking() -> Self {
+        AppState {
+            devnets: Vec::new(),
+            snapshot: None,
+            attached: None,
+            screen: Screen::Picker,
+            selected: 0,
+            picked: 0,
+            auto_enter: true,
+            error: None,
+            stale_refreshes: 0,
+        }
+    }
+
+    /// What the source should be asked for, given where the user is.
+    pub fn request(&self) -> Poll {
+        match &self.attached {
+            Some(name) => Poll::Snapshot(name.clone()),
+            None => Poll::List,
+        }
+    }
+
+    /// Take a source's answer to [`AppState::request`].
+    ///
+    /// A source answering the wrong shape is a bug in that source, but it lands
+    /// as an error frame rather than a panic: unwinding through a draw leaves
+    /// the terminal in raw mode with the alternate screen still up.
+    pub fn apply(&mut self, request: &Poll, polled: Polled) {
+        match (request, polled) {
+            (Poll::List, Polled::List(devnets)) => self.set_devnets(devnets),
+            (Poll::Snapshot(_), Polled::Snapshot(snapshot)) => self.update(*snapshot),
+            (request, polled) => self.set_error(format!(
+                "asked the source for {} and got {}",
+                request.describe(),
+                polled.describe()
+            )),
         }
     }
 
@@ -84,14 +200,39 @@ impl AppState {
     /// stable for the life of a devnet, and an id lookup would silently jump
     /// the cursor when a node is renamed.
     pub fn update(&mut self, snapshot: DevnetSnapshot) {
-        self.snapshot = snapshot;
+        self.attached = Some(snapshot.name.clone());
+        self.snapshot = Some(snapshot);
         self.error = None;
         self.stale_refreshes = 0;
         self.clamp_selection();
     }
 
-    pub fn snapshot(&self) -> &DevnetSnapshot {
-        &self.snapshot
+    fn set_devnets(&mut self, devnets: Vec<DevnetSummary>) {
+        let was_empty = self.devnets.is_empty();
+        self.devnets = devnets;
+        self.error = None;
+        self.stale_refreshes = 0;
+        self.picked = self.picked.min(self.last_picked());
+
+        // One devnet where a moment ago there were none is unambiguous: there
+        // is nothing to choose between and nothing on screen worth staying for.
+        if self.auto_enter && was_empty && self.devnets.len() == 1 {
+            self.enter(0);
+        }
+    }
+
+    pub fn snapshot(&self) -> Option<&DevnetSnapshot> {
+        self.snapshot.as_ref()
+    }
+
+    /// The devnets the source last listed.
+    pub fn devnets(&self) -> &[DevnetSummary] {
+        &self.devnets
+    }
+
+    /// Which devnet is being watched, if any.
+    pub fn attached(&self) -> Option<&str> {
+        self.attached.as_deref()
     }
 
     pub fn screen(&self) -> Screen {
@@ -103,7 +244,34 @@ impl AppState {
     }
 
     pub fn selected_node(&self) -> Option<&NodeSnapshot> {
-        self.snapshot.nodes.get(self.selected)
+        self.snapshot.as_ref()?.nodes.get(self.selected)
+    }
+
+    pub fn picked_index(&self) -> usize {
+        self.picked
+    }
+
+    pub fn picked_devnet(&self) -> Option<&DevnetSummary> {
+        self.devnets.get(self.picked)
+    }
+
+    /// Watch the devnet under the picker's cursor.
+    fn enter(&mut self, index: usize) {
+        let Some(devnet) = self.devnets.get(index) else {
+            return;
+        };
+        self.attached = Some(devnet.name.clone());
+        self.snapshot = None;
+        self.screen = Screen::Overview;
+        self.selected = 0;
+    }
+
+    /// Go back to the list of devnets.
+    fn leave(&mut self) {
+        self.attached = None;
+        self.snapshot = None;
+        self.screen = Screen::Picker;
+        self.auto_enter = false;
     }
 
     /// Handle a key press.
@@ -124,31 +292,35 @@ impl AppState {
 
         match key.code {
             KeyCode::Char('q') | KeyCode::Char('Q') => return Action::Quit,
-            KeyCode::Char('1') => self.screen = Screen::Overview,
-            KeyCode::Char('2') => self.screen = Screen::Nodes,
-            KeyCode::Tab | KeyCode::BackTab => {
+            // The numbered screens describe one devnet, so they are meaningless
+            // until one is being watched.
+            KeyCode::Char('1') if self.attached.is_some() => self.screen = Screen::Overview,
+            KeyCode::Char('2') if self.attached.is_some() => self.screen = Screen::Nodes,
+            KeyCode::Tab | KeyCode::BackTab if self.attached.is_some() => {
                 self.screen = match self.screen {
                     Screen::Overview => Screen::Nodes,
                     // Tab out of a detail view returns to the top level instead
                     // of bouncing between the list and the detail.
                     Screen::Nodes | Screen::NodeDetail => Screen::Overview,
+                    Screen::Picker => Screen::Picker,
                 }
             }
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
-            KeyCode::Home | KeyCode::Char('g') => self.selected = 0,
-            KeyCode::End | KeyCode::Char('G') => self.selected = self.last_index(),
+            KeyCode::Home | KeyCode::Char('g') => self.set_selection(0),
+            KeyCode::End | KeyCode::Char('G') => self.set_selection(self.last_selectable()),
+            KeyCode::Enter if self.screen == Screen::Picker => self.enter(self.picked),
             // Detail is a drill-down from the list, so it opens from there and
             // only when there is a node under the cursor.
-            KeyCode::Enter if self.screen == Screen::Nodes && !self.snapshot.nodes.is_empty() => {
+            KeyCode::Enter if self.screen == Screen::Nodes && self.selected_node().is_some() => {
                 self.screen = Screen::NodeDetail
             }
-            KeyCode::Esc => {
-                self.screen = match self.screen {
-                    Screen::NodeDetail => Screen::Nodes,
-                    Screen::Nodes | Screen::Overview => Screen::Overview,
-                }
-            }
+            KeyCode::Esc => match self.screen {
+                Screen::NodeDetail => self.screen = Screen::Nodes,
+                Screen::Nodes => self.screen = Screen::Overview,
+                Screen::Overview => self.leave(),
+                Screen::Picker => {}
+            },
             _ => {}
         }
         Action::None
@@ -159,11 +331,14 @@ impl AppState {
     /// Derived from the wall slot, not the head, so a stalled devnet still
     /// shows the epoch boundary approaching.
     pub fn epoch_progress(&self) -> (u64, u64) {
-        let per = self.snapshot.slots_per_epoch;
+        let Some(snapshot) = &self.snapshot else {
+            return (0, 0);
+        };
+        let per = snapshot.slots_per_epoch;
         if per == 0 {
             return (0, 0);
         }
-        (self.snapshot.wall_slot % per, per)
+        (snapshot.wall_slot % per, per)
     }
 
     /// Seconds since genesis, inferred from the wall slot.
@@ -172,18 +347,48 @@ impl AppState {
     /// system clock here would make frames untestable, so the wall slot (which
     /// the daemon already derives from the clock) stands in for "now".
     pub fn genesis_age_secs(&self) -> u64 {
-        self.snapshot.genesis_age_secs()
+        self.snapshot
+            .as_ref()
+            .map(|s| s.genesis_age_secs())
+            .unwrap_or(0)
     }
 
     fn last_index(&self) -> usize {
-        self.snapshot.nodes.len().saturating_sub(1)
+        self.snapshot
+            .as_ref()
+            .map(|s| s.nodes.len())
+            .unwrap_or(0)
+            .saturating_sub(1)
+    }
+
+    fn last_picked(&self) -> usize {
+        self.devnets.len().saturating_sub(1)
+    }
+
+    /// The bottom row of whichever list the cursor is in.
+    fn last_selectable(&self) -> usize {
+        match self.screen {
+            Screen::Picker => self.last_picked(),
+            _ => self.last_index(),
+        }
+    }
+
+    fn set_selection(&mut self, index: usize) {
+        match self.screen {
+            Screen::Picker => self.picked = index.min(self.last_picked()),
+            _ => self.selected = index.min(self.last_index()),
+        }
     }
 
     fn move_selection(&mut self, delta: isize) {
-        let last = self.last_index() as isize;
-        // Clamp rather than wrap: holding `j` should rest at the last node, not
+        let current = match self.screen {
+            Screen::Picker => self.picked,
+            _ => self.selected,
+        } as isize;
+        // Clamp rather than wrap: holding `j` should rest at the last row, not
         // silently loop back to the first.
-        self.selected = (self.selected as isize + delta).clamp(0, last) as usize;
+        let next = (current + delta).clamp(0, self.last_selectable() as isize) as usize;
+        self.set_selection(next);
     }
 
     fn clamp_selection(&mut self) {
@@ -196,10 +401,24 @@ mod tests {
     use super::*;
     use crate::demo_snapshot;
 
+    fn summary(name: &str, band: u16) -> DevnetSummary {
+        DevnetSummary {
+            name: name.to_string(),
+            band,
+            nodes: 2,
+            running: true,
+            started_at: 1_763_000_000,
+        }
+    }
+
+    fn list(state: &mut AppState, devnets: Vec<DevnetSummary>) {
+        state.apply(&Poll::List, Polled::List(devnets));
+    }
+
     #[test]
     fn selection_clamps_at_both_ends() {
         let mut app = AppState::new(demo_snapshot());
-        let last = app.snapshot().nodes.len() - 1;
+        let last = app.snapshot().unwrap().nodes.len() - 1;
         assert!(last > 0, "the demo needs several nodes to be a useful test");
 
         app.on_key(KeyCode::Char('k').into());
@@ -299,13 +518,13 @@ mod tests {
     #[test]
     fn a_failed_refresh_keeps_the_last_good_frame() {
         let mut app = AppState::new(demo_snapshot());
-        let before = app.snapshot().head_slot;
+        let before = app.snapshot().unwrap().head_slot;
 
         app.set_error("connection refused".into());
         assert_eq!(app.error(), Some("connection refused"));
         assert_eq!(app.stale_refreshes(), 1);
         assert_eq!(
-            app.snapshot().head_slot,
+            app.snapshot().unwrap().head_slot,
             before,
             "the last good data must survive a failed poll"
         );
@@ -336,5 +555,153 @@ mod tests {
         snapshot.slots_per_epoch = 0;
         let app = AppState::new(snapshot);
         assert_eq!(app.epoch_progress(), (0, 0));
+    }
+
+    #[test]
+    fn an_empty_dashboard_asks_for_the_list_and_a_watching_one_for_a_snapshot() {
+        let mut app = AppState::picking();
+        assert_eq!(app.request(), Poll::List);
+
+        list(&mut app, vec![summary("a", 0), summary("b", 1)]);
+        assert_eq!(app.request(), Poll::List, "the picker still lists");
+
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.request(), Poll::Snapshot("a".into()));
+    }
+
+    /// The whole point of the empty state: a devnet started in another terminal
+    /// has to arrive on its own, and with nothing else on screen there is
+    /// nothing to choose between.
+    #[test]
+    fn the_first_devnet_to_appear_is_entered_without_a_keypress() {
+        let mut app = AppState::picking();
+        list(&mut app, vec![]);
+        assert_eq!(app.screen(), Screen::Picker);
+        assert!(app.attached().is_none());
+
+        list(&mut app, vec![summary("t1", 0)]);
+        assert_eq!(app.screen(), Screen::Overview);
+        assert_eq!(app.attached(), Some("t1"));
+    }
+
+    #[test]
+    fn a_second_devnet_does_not_move_the_user() {
+        let mut app = AppState::picking();
+        list(&mut app, vec![summary("a", 0), summary("b", 1)]);
+        assert_eq!(app.screen(), Screen::Picker, "two devnets is a choice");
+
+        // ...and the choice stays open when a third turns up.
+        list(
+            &mut app,
+            vec![summary("a", 0), summary("b", 1), summary("c", 2)],
+        );
+        assert_eq!(app.screen(), Screen::Picker);
+        assert!(app.attached().is_none());
+    }
+
+    #[test]
+    fn the_picker_moves_and_enter_takes_the_highlighted_devnet() {
+        let mut app = AppState::picking();
+        list(
+            &mut app,
+            vec![summary("a", 0), summary("b", 1), summary("c", 2)],
+        );
+
+        app.on_key(KeyCode::Char('k').into());
+        assert_eq!(app.picked_index(), 0, "up at the top must not wrap");
+        app.on_key(KeyCode::Char('j').into());
+        app.on_key(KeyCode::Char('j').into());
+        app.on_key(KeyCode::Char('j').into());
+        assert_eq!(app.picked_index(), 2, "down at the end must not wrap");
+        assert_eq!(app.picked_devnet().unwrap().name, "c");
+
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.screen(), Screen::Overview);
+        assert_eq!(app.attached(), Some("c"));
+        assert!(
+            app.snapshot().is_none(),
+            "entering must not show another devnet's numbers"
+        );
+    }
+
+    #[test]
+    fn enter_on_an_empty_picker_does_nothing() {
+        let mut app = AppState::picking();
+        list(&mut app, vec![]);
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.screen(), Screen::Picker);
+        assert_eq!(app.request(), Poll::List);
+    }
+
+    #[test]
+    fn backing_out_of_a_devnet_returns_to_the_picker_and_stays_there() {
+        let mut app = AppState::picking();
+        list(&mut app, vec![summary("a", 0), summary("b", 1)]);
+        app.on_key(KeyCode::Enter.into());
+        app.apply(
+            &Poll::Snapshot("a".into()),
+            Polled::Snapshot(Box::new(demo_snapshot())),
+        );
+        assert!(app.snapshot().is_some());
+
+        app.on_key(KeyCode::Esc.into());
+        assert_eq!(app.screen(), Screen::Picker);
+        assert!(app.attached().is_none());
+        assert!(app.snapshot().is_none(), "stale numbers must not linger");
+        assert_eq!(app.request(), Poll::List);
+
+        // Everything stopping and one devnet coming back must not yank the user
+        // out of the picker they chose.
+        list(&mut app, vec![]);
+        list(&mut app, vec![summary("a", 0)]);
+        assert_eq!(app.screen(), Screen::Picker);
+    }
+
+    /// Two screens deep, esc walks back out one at a time rather than dropping
+    /// straight to the devnet list.
+    #[test]
+    fn esc_unwinds_the_screens_before_it_leaves_the_devnet() {
+        let mut app = AppState::new(demo_snapshot());
+        app.on_key(KeyCode::Char('2').into());
+        app.on_key(KeyCode::Enter.into());
+        assert_eq!(app.screen(), Screen::NodeDetail);
+
+        app.on_key(KeyCode::Esc.into());
+        assert_eq!(app.screen(), Screen::Nodes);
+        app.on_key(KeyCode::Esc.into());
+        assert_eq!(app.screen(), Screen::Overview);
+        app.on_key(KeyCode::Esc.into());
+        assert_eq!(app.screen(), Screen::Picker);
+    }
+
+    #[test]
+    fn the_devnet_screens_are_unreachable_from_the_picker() {
+        let mut app = AppState::picking();
+        list(&mut app, vec![summary("a", 0), summary("b", 1)]);
+        for key in [KeyCode::Char('1'), KeyCode::Char('2'), KeyCode::Tab] {
+            app.on_key(key.into());
+            assert_eq!(app.screen(), Screen::Picker, "{key:?} left the picker");
+        }
+    }
+
+    /// A source that answers the wrong question is a bug in the source, but the
+    /// dashboard has to survive it: a panic here unwinds through a draw and
+    /// leaves the shell in raw mode.
+    #[test]
+    fn a_source_answering_the_wrong_question_is_an_error_frame_not_a_panic() {
+        let mut app = AppState::new(demo_snapshot());
+        app.apply(&Poll::Snapshot("t1".into()), Polled::List(vec![]));
+        let error = app.error().expect("the mismatch has to be visible");
+        assert!(error.contains("snapshot of 't1'"), "{error}");
+        assert!(error.contains("devnet list"), "{error}");
+        assert!(
+            app.snapshot().is_some(),
+            "the last good frame must survive a bad answer"
+        );
+
+        let mut app = AppState::picking();
+        app.apply(&Poll::List, Polled::Snapshot(Box::new(demo_snapshot())));
+        assert!(app.error().is_some());
+        assert_eq!(app.screen(), Screen::Picker);
     }
 }

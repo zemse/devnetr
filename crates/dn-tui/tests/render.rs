@@ -1,8 +1,8 @@
 //! Render tests: draw into a `TestBackend` and assert on what a user would see.
 
 use crossterm::event::KeyCode;
-use dn_core::{DevnetSnapshot, ProcessState};
-use dn_tui::{demo_snapshot, render, AppState, Screen};
+use dn_core::{DevnetSnapshot, DevnetSummary, ProcessState};
+use dn_tui::{demo_snapshot, render, AppState, Poll, Polled, Screen};
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Position;
@@ -55,6 +55,80 @@ fn empty_snapshot() -> DevnetSnapshot {
     snapshot.recent_epochs.clear();
     snapshot.forks.clear();
     snapshot
+}
+
+fn summary(name: &str, band: u16, running: bool) -> DevnetSummary {
+    DevnetSummary {
+        name: name.to_string(),
+        band,
+        nodes: 2,
+        running,
+        started_at: 1_763_000_000,
+    }
+}
+
+/// A dashboard sitting on the devnet list, as `devnetr` opens with two running.
+fn picking(devnets: Vec<DevnetSummary>) -> AppState {
+    let mut state = AppState::picking();
+    state.apply(&Poll::List, Polled::List(devnets));
+    state
+}
+
+#[test]
+fn the_picker_lists_every_devnet_with_the_ports_it_holds() {
+    let state = picking(vec![summary("t1", 0, true), summary("t2", 1, false)]);
+    let buffer = draw(&state, WIDE);
+    let out = text(&buffer);
+
+    assert!(out.contains("t1") && out.contains("t2"), "{out}");
+    assert!(out.contains("2 running"), "devnet count missing:\n{out}");
+    // The band is only meaningful as ports, which is what a user needs to reach
+    // a node, so the row spells the range out rather than printing a bare index.
+    assert!(out.contains("30000-"), "band 0's ports missing:\n{out}");
+    assert!(out.contains("30320-"), "band 1's ports missing:\n{out}");
+    assert_eq!(color_of(&buffer, "degraded"), Some(Color::Red));
+    assert!(out.contains("enter watch"), "the key is not advertised");
+}
+
+/// Nothing running is an ordinary state, not an error: the dashboard keeps
+/// polling, so it has to say what it is waiting for.
+#[test]
+fn the_empty_state_says_there_is_nothing_running_and_how_to_change_that() {
+    let state = picking(vec![]);
+    for size in [(20, 5), (80, 24), WIDE] {
+        assert!(!text(&draw(&state, size)).is_empty(), "{size:?}");
+    }
+
+    let out = text(&draw(&state, WIDE));
+    assert!(out.contains("no devnets are running"), "{out}");
+    assert!(out.contains("devnetr lighthouse:reth"), "{out}");
+}
+
+#[test]
+fn entering_a_devnet_from_the_picker_draws_it_once_its_snapshot_lands() {
+    let mut state = picking(vec![summary("t1", 0, true), summary("t2", 1, true)]);
+    state.on_key(KeyCode::Char('j').into());
+    state.on_key(KeyCode::Enter.into());
+    assert_eq!(state.screen(), Screen::Overview);
+
+    // The snapshot arrives a poll later, and the gap must not read as a hung
+    // dashboard.
+    let waiting = text(&draw(&state, WIDE));
+    assert!(waiting.contains("t2"), "{waiting}");
+    assert!(waiting.contains("waiting"), "{waiting}");
+
+    let mut snapshot = demo_snapshot();
+    snapshot.name = "t2".into();
+    state.apply(
+        &Poll::Snapshot("t2".into()),
+        Polled::Snapshot(Box::new(snapshot)),
+    );
+    let out = text(&draw(&state, WIDE));
+    assert!(out.contains("recent slots"), "{out}");
+
+    state.on_key(KeyCode::Esc.into());
+    let back = text(&draw(&state, WIDE));
+    assert!(back.contains("t1") && back.contains("t2"), "{back}");
 }
 
 #[test]
@@ -382,12 +456,13 @@ fn confirmed_slots_carry_a_shield() {
     let shields = rendered.matches('🛡').count();
     let confirmed = state
         .snapshot()
+        .unwrap()
         .recent_slots
         .iter()
         .filter(|s| s.is_confirmed())
         .count();
     assert_eq!(shields, confirmed, "{rendered}");
-    assert!(confirmed > 0 && confirmed < state.snapshot().recent_slots.len());
+    assert!(confirmed > 0 && confirmed < state.snapshot().unwrap().recent_slots.len());
 }
 
 #[test]

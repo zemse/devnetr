@@ -12,7 +12,7 @@ use super::field;
 use crate::app::AppState;
 use crate::format as f;
 
-pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState, snap: &DevnetSnapshot) {
     let [stats, middle, tables] = Layout::vertical([
         Constraint::Length(4),
         Constraint::Length(8),
@@ -20,21 +20,20 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
     ])
     .areas(area);
 
-    frame.render_widget(stat_bar(state), stats);
+    frame.render_widget(stat_bar(state, snap), stats);
 
     let [network, forks] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(middle);
-    frame.render_widget(network_panel(state), network);
-    frame.render_widget(fork_chips(state.snapshot()), forks);
+    frame.render_widget(network_panel(state, snap), network);
+    frame.render_widget(fork_chips(snap), forks);
 
     let [epochs, slots] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(tables);
-    frame.render_widget(epoch_table(state.snapshot()), epochs);
-    frame.render_widget(slot_table(state.snapshot()), slots);
+    frame.render_widget(epoch_table(snap), epochs);
+    frame.render_widget(slot_table(snap), slots);
 }
 
-fn stat_bar(state: &AppState) -> Paragraph<'static> {
-    let snap = state.snapshot();
+fn stat_bar(state: &AppState, snap: &DevnetSnapshot) -> Paragraph<'static> {
     let (into, per) = state.epoch_progress();
     let left = per.saturating_sub(into);
     let healthy = snap.healthy_nodes();
@@ -103,8 +102,7 @@ fn stat_bar(state: &AppState) -> Paragraph<'static> {
         .block(Block::bordered().title(" chain "))
 }
 
-fn network_panel(state: &AppState) -> Paragraph<'static> {
-    let snap = state.snapshot();
+fn network_panel(state: &AppState, snap: &DevnetSnapshot) -> Paragraph<'static> {
     let root = snap
         .genesis_validators_root
         .as_deref()

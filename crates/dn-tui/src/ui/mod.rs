@@ -4,11 +4,12 @@
 mod detail;
 mod nodes;
 mod overview;
+mod picker;
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Paragraph};
 use ratatui::Frame;
 
 use crate::app::{AppState, Screen};
@@ -45,12 +46,36 @@ pub fn render(frame: &mut Frame, state: &AppState) {
     if let Some(message) = state.error() {
         frame.render_widget(stale_banner(message, state.stale_refreshes()), banner);
     }
-    match state.screen() {
-        Screen::Overview => overview::render(frame, body, state),
-        Screen::Nodes => nodes::render(frame, body, state),
-        Screen::NodeDetail => detail::render(frame, body, state),
-    }
+    body_screen(frame, body, state);
     frame.render_widget(key_hints(state.screen()), footer);
+}
+
+fn body_screen(frame: &mut Frame, area: Rect, state: &AppState) {
+    if state.screen() == Screen::Picker {
+        picker::render(frame, area, state);
+        return;
+    }
+    // A devnet is entered a frame before its first snapshot lands, and a devnet
+    // that has stopped answering is left with none at all. Neither is an error,
+    // and neither has numbers to draw.
+    let Some(snapshot) = state.snapshot() else {
+        frame.render_widget(waiting(state), area);
+        return;
+    };
+    match state.screen() {
+        Screen::Nodes => nodes::render(frame, area, state, snapshot),
+        Screen::NodeDetail => detail::render(frame, area, state, snapshot),
+        Screen::Overview | Screen::Picker => overview::render(frame, area, state, snapshot),
+    }
+}
+
+fn waiting(state: &AppState) -> Paragraph<'static> {
+    let name = state.attached().unwrap_or("a devnet").to_string();
+    Paragraph::new(Line::from(Span::styled(
+        format!(" waiting for {name} to report"),
+        f::muted_style(),
+    )))
+    .block(Block::bordered().title(" devnet "))
 }
 
 /// Say that what is on screen is no longer live, and why.
@@ -78,7 +103,6 @@ fn stale_banner(message: &str, missed: u32) -> Paragraph<'static> {
 }
 
 fn tab_bar(state: &AppState) -> Paragraph<'static> {
-    let snap = state.snapshot();
     let selected = Style::default()
         .fg(f::LABEL)
         .add_modifier(Modifier::BOLD | Modifier::REVERSED);
@@ -91,23 +115,39 @@ fn tab_bar(state: &AppState) -> Paragraph<'static> {
         Span::styled(format!(" {label} "), if on { selected } else { idle })
     };
 
-    Paragraph::new(Line::from(vec![
-        Span::styled(
-            " devnetr ",
-            Style::default().fg(f::OK).add_modifier(Modifier::BOLD),
-        ),
-        tab(Screen::Overview, "1 overview"),
-        Span::raw(" "),
-        tab(Screen::Nodes, "2 nodes"),
-        Span::raw("  "),
-        Span::styled(snap.name.clone(), Style::default().fg(f::LABEL)),
-        Span::styled(format!(" · chain {}", snap.chain_id), f::muted_style()),
-    ]))
+    let mut spans = vec![Span::styled(
+        " devnetr ",
+        Style::default().fg(f::OK).add_modifier(Modifier::BOLD),
+    )];
+    if state.attached().is_some() {
+        spans.push(tab(Screen::Overview, "1 overview"));
+        spans.push(Span::raw(" "));
+        spans.push(tab(Screen::Nodes, "2 nodes"));
+    } else {
+        spans.push(Span::styled(" devnets ", selected));
+    }
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(
+        state.attached().unwrap_or("no devnet").to_string(),
+        Style::default().fg(f::LABEL),
+    ));
+    if let Some(snap) = state.snapshot() {
+        spans.push(Span::styled(
+            format!(" · chain {}", snap.chain_id),
+            f::muted_style(),
+        ));
+    }
+    Paragraph::new(Line::from(spans))
 }
 
 fn key_hints(screen: Screen) -> Paragraph<'static> {
     let keys: &[(&str, &str)] = match screen {
-        Screen::Overview => &[("1/2/tab", "screens"), ("q/ctrl-c", "quit")],
+        Screen::Picker => &[("j/k", "move"), ("enter", "watch"), ("q/ctrl-c", "quit")],
+        Screen::Overview => &[
+            ("1/2/tab", "screens"),
+            ("esc", "devnets"),
+            ("q/ctrl-c", "quit"),
+        ],
         Screen::Nodes => &[
             ("1/2/tab", "screens"),
             ("j/k", "move"),
@@ -141,7 +181,21 @@ fn key_hints(screen: Screen) -> Paragraph<'static> {
 /// The whole dashboard as three unadorned lines, for a terminal too small to
 /// hold anything else.
 fn compact(state: &AppState) -> Paragraph<'static> {
-    let snap = state.snapshot();
+    let Some(snap) = state.snapshot() else {
+        return Paragraph::new(vec![
+            Line::from(Span::styled(
+                state.attached().unwrap_or("devnetr").to_string(),
+                Style::default().fg(f::LABEL).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                match state.devnets().len() {
+                    0 => "no devnets".to_string(),
+                    n => format!("{n} devnets"),
+                },
+                f::muted_style(),
+            )),
+        ]);
+    };
     let (into, per) = state.epoch_progress();
     Paragraph::new(vec![
         Line::from(Span::styled(

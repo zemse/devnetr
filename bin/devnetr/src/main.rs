@@ -1,6 +1,6 @@
 //! `devnetr` — run Ethereum devnets from local client binaries.
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 
 use dn_core::{paths, ChainConfig, UpstreamDevnet};
 
@@ -122,7 +122,7 @@ enum DaemonAction {
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        None if cli.specs.is_empty() => cmd_tui(false, &cli.name),
+        None if cli.specs.is_empty() => cmd_bare(&cli.name),
         None => cmd_up(&cli.specs, or_default(&cli.name), false, false),
         Some(Command::Up {
             specs,
@@ -182,6 +182,22 @@ fn resolve(specs: &[String], rebuild: bool) -> anyhow::Result<Vec<dn_adapters::R
     dn_adapters::resolve_all(&parsed, workspace.as_ref(), rebuild)
 }
 
+/// The devnets the daemon is running.
+///
+/// No daemon means no devnets rather than an error: nothing can be running
+/// without one, and both callers here would only have to spell that out again.
+fn running_devnets() -> anyhow::Result<Vec<dn_core::DevnetSummary>> {
+    let Some(mut conn) = daemon::connect_existing()? else {
+        return Ok(Vec::new());
+    };
+    let dn_daemon::Response::List { devnets } =
+        daemon::request(&mut conn, dn_daemon::Request::List)?
+    else {
+        anyhow::bail!("expected a devnet list from the daemon");
+    };
+    Ok(devnets)
+}
+
 /// The lowest port band no running devnet is using.
 ///
 /// Asked of the daemon rather than tracked locally, because the daemon is the
@@ -192,16 +208,7 @@ fn resolve(specs: &[String], rebuild: bool) -> anyhow::Result<Vec<dn_adapters::R
 /// This is advisory. Minutes of client builds happen between here and `Start`,
 /// so the daemon checks again under its own lock before it commits.
 fn free_band() -> anyhow::Result<u16> {
-    let Some(mut conn) = daemon::connect_existing()? else {
-        return Ok(0);
-    };
-    let dn_daemon::Response::List { devnets } =
-        daemon::request(&mut conn, dn_daemon::Request::List)?
-    else {
-        anyhow::bail!("expected a devnet list from the daemon");
-    };
-
-    let taken: std::collections::HashSet<u16> = devnets.iter().map(|d| d.band).collect();
+    let taken: std::collections::HashSet<u16> = running_devnets()?.iter().map(|d| d.band).collect();
     (0..dn_core::NodePorts::bands())
         .find(|b| !taken.contains(b))
         .ok_or_else(|| {
@@ -258,33 +265,125 @@ fn cmd_up(specs: &[String], name: &str, no_tui: bool, rebuild: bool) -> anyhow::
         println!("\ndevnet '{name}' is up; `devnetr stop -n {name}` to stop it");
         return Ok(());
     }
-    attach(name)
+    watch(dn_tui::Start::Devnet(name.to_string()))
+}
+
+/// Bare `devnetr`, with no specs and no subcommand.
+///
+/// With nothing running there is nothing to render and nothing was asked for,
+/// so the only useful thing to put on screen is how to start something. Anything
+/// else opens the dashboard: one devnet is watched directly whatever it is
+/// called, several are offered as a choice.
+fn cmd_bare(name: &Option<String>) -> anyhow::Result<()> {
+    if let Some(name) = name {
+        return watch(dn_tui::Start::Devnet(name.clone()));
+    }
+    let devnets = running_devnets()?;
+    if devnets.is_empty() {
+        Cli::command().print_help()?;
+        println!();
+        return Ok(());
+    }
+    watch(start_on(&devnets))
 }
 
 fn cmd_tui(demo: bool, name: &Option<String>) -> anyhow::Result<()> {
     if demo {
-        return dn_tui::run(|| Ok(dn_tui::demo_snapshot()));
+        return dn_tui::run(
+            dn_tui::Start::Devnet(dn_tui::demo_snapshot().name),
+            demo_source,
+        );
     }
-    attach(or_default(name))
+    // Unlike the bare invocation this always opens the dashboard: it was asked
+    // for explicitly, and with nothing running the empty state says so and
+    // keeps watching for the first devnet to appear.
+    match name {
+        Some(name) => watch(dn_tui::Start::Devnet(name.clone())),
+        None => watch(start_on(&running_devnets()?)),
+    }
 }
 
-/// Render a devnet the daemon is running.
+/// Where the dashboard should open, given what is running.
 ///
-/// Every frame is a request, so closing the dashboard leaves the devnet
-/// running. This is the whole reason the daemon exists.
-fn attach(name: &str) -> anyhow::Result<()> {
-    let mut conn = daemon::connect()?;
-    dn_tui::run(move || {
-        match daemon::request(
-            &mut conn,
-            dn_daemon::Request::Snapshot {
-                name: name.to_string(),
-            },
-        )? {
-            dn_daemon::Response::Snapshot { snapshot } => Ok(*snapshot),
-            other => anyhow::bail!("expected a snapshot, got {other:?}"),
-        }
+/// One devnet is not a choice, so it is entered rather than offered, whatever
+/// it is named. Two or more is.
+fn start_on(devnets: &[dn_core::DevnetSummary]) -> dn_tui::Start {
+    match devnets {
+        [only] => dn_tui::Start::Devnet(only.name.clone()),
+        _ => dn_tui::Start::Pick,
+    }
+}
+
+/// Render the devnets the daemon is running.
+///
+/// Every frame is a request, so closing the dashboard leaves them running. This
+/// is the whole reason the daemon exists.
+fn watch(start: dn_tui::Start) -> anyhow::Result<()> {
+    let mut source = DaemonSource::default();
+    dn_tui::run(start, move |request| source.answer(request))
+}
+
+/// `--demo` answers out of the synthetic devnet, so the dashboard can be looked
+/// at with no daemon, no chain and no clients built.
+fn demo_source(request: dn_tui::Poll) -> anyhow::Result<dn_tui::Polled> {
+    Ok(match request {
+        dn_tui::Poll::List => dn_tui::Polled::List(vec![dn_tui::demo_summary()]),
+        dn_tui::Poll::Snapshot(_) => dn_tui::Polled::Snapshot(Box::new(dn_tui::demo_snapshot())),
     })
+}
+
+/// The daemon, as the dashboard sees it.
+///
+/// The connection is held across polls rather than dialled per frame, and
+/// dropped whenever a request fails so the next poll redials. The dashboard is
+/// expected to be open across a daemon being started, restarted or killed, and
+/// a source that kept a dead connection would report nothing but errors from
+/// the first failure onwards.
+#[derive(Default)]
+struct DaemonSource {
+    conn: Option<dn_daemon::Connection>,
+}
+
+impl DaemonSource {
+    fn answer(&mut self, request: dn_tui::Poll) -> anyhow::Result<dn_tui::Polled> {
+        let answer = self.ask(request);
+        if answer.is_err() {
+            self.conn = None;
+        }
+        answer
+    }
+
+    fn ask(&mut self, request: dn_tui::Poll) -> anyhow::Result<dn_tui::Polled> {
+        if self.conn.is_none() {
+            self.conn = daemon::connect_existing()?;
+        }
+        match request {
+            // No daemon is a fact rather than a failure here: there are no
+            // devnets because nothing can be running. The dashboard sits on its
+            // empty state and keeps asking, so a devnet started afterwards
+            // still turns up.
+            dn_tui::Poll::List => {
+                let Some(conn) = self.conn.as_mut() else {
+                    return Ok(dn_tui::Polled::List(Vec::new()));
+                };
+                match daemon::request(conn, dn_daemon::Request::List)? {
+                    dn_daemon::Response::List { devnets } => Ok(dn_tui::Polled::List(devnets)),
+                    other => anyhow::bail!("expected a devnet list, got {other:?}"),
+                }
+            }
+            dn_tui::Poll::Snapshot(name) => {
+                let Some(conn) = self.conn.as_mut() else {
+                    anyhow::bail!("no daemon is running, so no devnet named '{name}' is either");
+                };
+                match daemon::request(conn, dn_daemon::Request::Snapshot { name })? {
+                    dn_daemon::Response::Snapshot { snapshot } => {
+                        Ok(dn_tui::Polled::Snapshot(snapshot))
+                    }
+                    other => anyhow::bail!("expected a snapshot, got {other:?}"),
+                }
+            }
+        }
+    }
 }
 
 fn cmd_ls() -> anyhow::Result<()> {

@@ -5,8 +5,8 @@
 //! exists to make obvious.
 
 use dn_core::{
-    ClClient, DevnetSnapshot, ElClient, EpochRow, ForkStatus, NodeSnapshot, ProcessSnapshot,
-    ProcessState, Runtime, SlotRow, SlotStatus,
+    ClClient, DevnetSnapshot, DevnetSummary, ElClient, EpochRow, ForkStatus, NodeSnapshot,
+    ProcessSnapshot, ProcessState, Runtime, SlotRow, SlotStatus,
 };
 
 const SECONDS_PER_SLOT: u64 = 12;
@@ -38,6 +38,20 @@ pub fn demo_snapshot() -> DevnetSnapshot {
         nodes: nodes(),
         recent_slots: recent_slots(),
         recent_epochs: recent_epochs(),
+    }
+}
+
+/// The same devnet as one row of a list, so `--demo` has something to draw when
+/// the user backs out to the picker.
+#[doc(hidden)]
+pub fn demo_summary() -> DevnetSummary {
+    let snapshot = demo_snapshot();
+    DevnetSummary {
+        name: snapshot.name.clone(),
+        band: snapshot.band,
+        nodes: snapshot.nodes.len(),
+        running: snapshot.healthy_nodes() == snapshot.nodes.len(),
+        started_at: snapshot.genesis_time,
     }
 }
 

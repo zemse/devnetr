@@ -21,12 +21,11 @@ use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use dn_core::DevnetSnapshot;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
 
-pub use app::{Action, AppState, Screen};
-pub use demo::demo_snapshot;
+pub use app::{Action, AppState, Poll, Polled, Screen};
+pub use demo::{demo_snapshot, demo_summary};
 pub use ui::render;
 
 /// How often the snapshot source is asked for fresh data. One slot is 12s on a
@@ -39,19 +38,39 @@ const TICK: Duration = Duration::from_millis(100);
 
 type Tui = Terminal<CrosstermBackend<Stdout>>;
 
+/// Which screen the dashboard opens on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Start {
+    /// Watching one named devnet, for `up` and for an explicit `-n`.
+    Devnet(String),
+    /// On the devnet list, which is also the empty state.
+    Pick,
+}
+
 /// Run the dashboard until the user quits.
 ///
-/// `poll` is called for the initial snapshot and then once per refresh; a
-/// failing poll aborts the loop rather than showing data that is silently
-/// stale. The terminal is restored on every exit path, including an error, so a
-/// failure never leaves the user's shell in raw mode.
-pub fn run<F>(mut poll: F) -> Result<()>
+/// `poll` answers whatever the dashboard is currently asking for; what that is
+/// changes as the user enters and leaves devnets. It is called once before the
+/// terminal is touched and then once per refresh. A failing poll during the
+/// session is reported in the frame rather than ending it. The terminal is
+/// restored on every exit path, including an error, so a failure never leaves
+/// the user's shell in raw mode.
+pub fn run<F>(start: Start, mut poll: F) -> Result<()>
 where
-    F: FnMut() -> Result<DevnetSnapshot>,
+    F: FnMut(Poll) -> Result<Polled>,
 {
-    // Fetch before touching the terminal: a source that cannot produce even one
-    // snapshot should fail as a plain CLI error, not a blank alternate screen.
-    let mut state = AppState::new(poll()?);
+    let mut state = match start {
+        Start::Devnet(name) => AppState::attaching(name),
+        Start::Pick => AppState::picking(),
+    };
+
+    // Fetch before touching the terminal: a source that cannot answer at all,
+    // or a named devnet that is not running, should fail as a plain CLI error
+    // rather than a blank alternate screen. Answering "no devnets" is not a
+    // failure, and lands on the empty state like any other frame.
+    let request = state.request();
+    let first = poll(request.clone())?;
+    state.apply(&request, first);
 
     let mut terminal = init_terminal()?;
     let result = event_loop(&mut terminal, &mut state, &mut poll);
@@ -61,7 +80,7 @@ where
 
 fn event_loop<F>(terminal: &mut Tui, state: &mut AppState, poll: &mut F) -> Result<()>
 where
-    F: FnMut() -> Result<DevnetSnapshot>,
+    F: FnMut(Poll) -> Result<Polled>,
 {
     let mut last_refresh = Instant::now();
     loop {
@@ -71,24 +90,43 @@ where
             if let Event::Key(key) = event::read()? {
                 // Windows reports press and release; acting on both would move
                 // the selection twice per keystroke.
-                if key.kind == KeyEventKind::Press && state.on_key(key) == Action::Quit {
-                    return Ok(());
+                if key.kind == KeyEventKind::Press {
+                    let before = state.request();
+                    if state.on_key(key) == Action::Quit {
+                        return Ok(());
+                    }
+                    // Entering or leaving a devnet changes the question, and
+                    // waiting out the refresh interval to ask it would leave
+                    // the new screen blank for up to a second.
+                    if state.request() != before {
+                        refresh(state, poll);
+                        last_refresh = Instant::now();
+                    }
                 }
             }
         }
 
         if last_refresh.elapsed() >= REFRESH {
-            // A failed refresh is reported in the frame rather than ending the
-            // session. The source is a daemon over a socket now, so a single
-            // slow or dropped poll is an ordinary event, and tearing the
-            // dashboard down for one would be worse than showing stale data
-            // clearly labelled as stale.
-            match poll() {
-                Ok(snapshot) => state.update(snapshot),
-                Err(e) => state.set_error(format!("{e:#}")),
-            }
+            refresh(state, poll);
             last_refresh = Instant::now();
         }
+    }
+}
+
+/// Ask the source for whatever the current screen needs.
+///
+/// A failure is reported in the frame rather than ending the session. The
+/// source is a daemon over a socket, so a single slow or dropped poll is an
+/// ordinary event, and tearing the dashboard down for one would be worse than
+/// showing stale data clearly labelled as stale.
+fn refresh<F>(state: &mut AppState, poll: &mut F)
+where
+    F: FnMut(Poll) -> Result<Polled>,
+{
+    let request = state.request();
+    match poll(request.clone()) {
+        Ok(polled) => state.apply(&request, polled),
+        Err(e) => state.set_error(format!("{e:#}")),
     }
 }
 

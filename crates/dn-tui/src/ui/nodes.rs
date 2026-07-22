@@ -1,7 +1,7 @@
 //! The node list: one row per EL+CL pair, with the process states that decide
 //! whether the devnet is actually working.
 
-use dn_core::{NodeSnapshot, ProcessSnapshot};
+use dn_core::{DevnetSnapshot, NodeSnapshot, ProcessSnapshot};
 use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -11,8 +11,7 @@ use ratatui::Frame;
 use crate::app::AppState;
 use crate::format as f;
 
-pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
-    let snap = state.snapshot();
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState, snap: &DevnetSnapshot) {
     if snap.nodes.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(

@@ -25,8 +25,23 @@ fn dump(state: &dn_tui::AppState, w: u16, h: u16) -> String {
 #[test]
 #[ignore = "prints the TUI for visual inspection: cargo test -p dn-tui --test dump -- --ignored --nocapture"]
 fn print_screens() {
+    let mut picker = dn_tui::AppState::picking();
+    println!("===== EMPTY =====\n{}", dump(&picker, 118, 12));
+    // Two of them, because one would be entered rather than offered.
+    let second = dn_core::DevnetSummary {
+        name: "t2".into(),
+        band: 1,
+        running: false,
+        ..dn_tui::demo_summary()
+    };
+    picker.apply(
+        &dn_tui::Poll::List,
+        dn_tui::Polled::List(vec![dn_tui::demo_summary(), second]),
+    );
+    println!("\n===== PICKER =====\n{}", dump(&picker, 118, 12));
+
     let mut state = dn_tui::AppState::new(dn_tui::demo_snapshot());
-    println!("===== OVERVIEW =====\n{}", dump(&state, 118, 44));
+    println!("\n===== OVERVIEW =====\n{}", dump(&state, 118, 44));
     state.on_key(crossterm::event::KeyCode::Char('2').into());
     println!("\n===== NODES =====\n{}", dump(&state, 118, 20));
     state.on_key(crossterm::event::KeyCode::Enter.into());

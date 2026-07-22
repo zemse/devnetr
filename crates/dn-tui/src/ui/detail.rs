@@ -1,7 +1,7 @@
 //! Everything known about one node, including the URLs a user needs to poke it
 //! with curl.
 
-use dn_core::{NodeSnapshot, ProcessSnapshot};
+use dn_core::{DevnetSnapshot, NodeSnapshot, ProcessSnapshot};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -12,7 +12,7 @@ use super::field;
 use crate::app::AppState;
 use crate::format as f;
 
-pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
+pub fn render(frame: &mut Frame, area: Rect, state: &AppState, snap: &DevnetSnapshot) {
     let Some(node) = state.selected_node() else {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -24,7 +24,7 @@ pub fn render(frame: &mut Frame, area: Rect, state: &AppState) {
         );
         return;
     };
-    let chain_head = state.snapshot().head_slot;
+    let chain_head = snap.head_slot;
 
     let [top, endpoints] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(5)]).areas(area);
