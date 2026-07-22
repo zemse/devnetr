@@ -342,6 +342,15 @@ pub fn bind(path: &Path) -> anyhow::Result<UnixListener> {
 /// filesystem layer and then fails mid-handshake, which reads as a broken pipe
 /// rather than as "there is no daemon".
 pub fn run(daemon: Arc<Daemon>, listener: UnixListener) -> anyhow::Result<()> {
+    // Written here rather than at spawn time so it records the pid of the
+    // process that actually owns the socket. It is what lets `daemon stop`
+    // reach a daemon it cannot hold a conversation with: a protocol the CLI
+    // does not speak ends the connection during the handshake, and until this
+    // existed the advice printed on that failure was `devnetr daemon restart`,
+    // which failed the same way. The one command whose whole purpose is
+    // replacing an incompatible daemon could not.
+    std::fs::write(ipc::pid_path(), std::process::id().to_string()).ok();
+
     for stream in listener.incoming() {
         if daemon.is_stopping() {
             break;
@@ -364,6 +373,7 @@ pub fn run(daemon: Arc<Daemon>, listener: UnixListener) -> anyhow::Result<()> {
     // Dropped first, so nothing can connect between unlinking and closing.
     drop(listener);
     std::fs::remove_file(ipc::socket_path()).ok();
+    std::fs::remove_file(ipc::pid_path()).ok();
     Ok(())
 }
 

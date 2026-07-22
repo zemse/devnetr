@@ -282,6 +282,7 @@ dependencies = [
  "dn-daemon",
  "dn-genesis",
  "dn-tui",
+ "libc",
 ]
 
 [[package]]

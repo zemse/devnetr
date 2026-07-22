@@ -18,3 +18,4 @@ dn-daemon.workspace = true
 dn-tui.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+libc.workspace = true

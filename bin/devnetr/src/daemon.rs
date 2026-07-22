@@ -123,12 +123,26 @@ fn wait_for_socket(socket: &Path) -> anyhow::Result<Connection> {
 /// for a moment after, and a `restart` that spawns during that window connects
 /// to a process on its way out and dies with a broken pipe.
 pub fn shutdown() -> anyhow::Result<bool> {
-    let Some(mut conn) = connect_existing()? else {
+    if Connection::connect(&ipc::socket_path()).is_err() {
         return Ok(false);
-    };
-    // Not fire-and-forget: the reply is the confirmation the ports are free.
-    request(&mut conn, Request::Shutdown)?;
-    drop(conn);
+    }
+
+    match connect_existing() {
+        Ok(None) => return Ok(false),
+        Ok(Some(mut conn)) => {
+            // Not fire-and-forget: the reply is the confirmation the ports are
+            // free.
+            request(&mut conn, Request::Shutdown)?;
+            drop(conn);
+        }
+        // Something is listening but will not talk to us, which is very nearly
+        // always a daemon from a build speaking a different protocol. Asking it
+        // to stop is exactly what the user wants and exactly what it cannot be
+        // told, so the request goes out of band as a signal instead. Refusing
+        // here is what made `daemon restart` answer a protocol mismatch by
+        // advising `daemon restart`.
+        Err(_) => signal_shutdown()?,
+    }
 
     let deadline = Instant::now() + SPAWN_TIMEOUT;
     while Instant::now() < deadline {
@@ -138,6 +152,41 @@ pub fn shutdown() -> anyhow::Result<bool> {
         std::thread::sleep(Duration::from_millis(50));
     }
     anyhow::bail!("the daemon acknowledged the shutdown but is still listening")
+}
+
+/// Ask a daemon we cannot handshake with to exit, by signalling its pid.
+///
+/// `SIGTERM` rather than `SIGKILL`: the daemon's own handler stops its devnets
+/// first, and killing it outright orphans clients that keep holding their ports,
+/// which is the failure this whole design exists to avoid.
+fn signal_shutdown() -> anyhow::Result<()> {
+    let path = ipc::pid_path();
+    let pid: i32 = std::fs::read_to_string(&path)
+        .map_err(|_| {
+            anyhow::anyhow!(
+                "a daemon is listening on {} but will not talk to this build, and it \
+                 recorded no pid at {} to signal instead. A daemon older than the pid \
+                 file has to be stopped by hand: `lsof {} | awk 'NR>1 {{print $2}}' | \
+                 xargs kill`",
+                ipc::socket_path().display(),
+                path.display(),
+                ipc::socket_path().display(),
+            )
+        })?
+        .trim()
+        .parse()
+        .map_err(|e| anyhow::anyhow!("{} does not hold a pid: {e}", path.display()))?;
+
+    // SAFETY: `kill` with a signal number is not unsafe in any Rust sense; the
+    // libc binding is simply not marked safe.
+    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+    if sent != 0 {
+        anyhow::bail!(
+            "could not signal the daemon at pid {pid}: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    Ok(())
 }
 
 /// Print what the daemon is, or say that there is none.
