@@ -537,10 +537,23 @@ mod tests {
 
         // Once the listener is gone the socket file is stale, and the next
         // daemon must be able to take it over.
+        //
+        // Retried rather than asserted on the first attempt: a closed unix
+        // listener keeps accepting connections for a few milliseconds on macOS,
+        // so `bind` still sees someone answering and refuses. That is the same
+        // race `daemon::shutdown` polls through before it returns, and asserting
+        // once here failed about half the runs.
         drop(first);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut result = bind(&path);
+        while result.is_err() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            result = bind(&path);
+        }
         assert!(
-            bind(&path).is_ok(),
-            "a stale socket must not block a restart"
+            result.is_ok(),
+            "a stale socket must not block a restart: {:?}",
+            result.err()
         );
         std::fs::remove_dir_all(&dir).ok();
     }
