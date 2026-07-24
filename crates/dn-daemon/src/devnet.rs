@@ -421,9 +421,19 @@ pub fn snapshot(devnet: &mut Devnet) -> dn_core::DevnetSnapshot {
 /// longer, so scrolling this window never rewrites an epoch's history.
 const HISTORY: u64 = 64;
 
-/// How many epochs of tallies to keep. More than the table shows, so the oldest
-/// visible row is never one that is still filling up from the bottom.
-const EPOCH_HISTORY: usize = 16;
+/// How many epochs of tallies to keep, and so how many rows the epochs table
+/// can show. More than fits on a tall terminal, so the table is bounded by the
+/// window it is drawn in rather than by what the daemon happens to have seen.
+const EPOCH_HISTORY: u64 = 32;
+
+/// How many epochs of history to fill in per snapshot, walking backwards.
+///
+/// The forward walk only ever learns about slots that happen while a dashboard
+/// is open, so on its own it takes [`EPOCH_HISTORY`] epochs of watching (over
+/// an hour) before the table is full, however long the chain has been running.
+/// This fills the rest in from behind, a few epochs at a time so opening the
+/// dashboard costs a few hundred requests rather than a thousand at once.
+const BACKFILL_EPOCHS: usize = 4;
 
 /// Fill in any slots between what is already known and the head.
 ///
@@ -483,12 +493,13 @@ fn record_slots(devnet: &mut Devnet, head: u64, timeout: std::time::Duration) {
     let excess = devnet.slots.len().saturating_sub(HISTORY as usize);
     devnet.slots.drain(..excess);
 
+    backfill_epochs(&mut devnet.epochs, &url, head, timeout);
+
     // Epoch tallies outlive the slot window, so they are trimmed on their own
-    // much longer horizon.
-    while devnet.epochs.len() > EPOCH_HISTORY {
-        let oldest = *devnet.epochs.keys().next().expect("non-empty");
-        devnet.epochs.remove(&oldest);
-    }
+    // much longer horizon: whatever has fallen out of the window the backfill
+    // aims at, which moves forward as the head does.
+    let oldest_wanted = epoch_window_start(head);
+    devnet.epochs.retain(|&epoch, _| epoch >= oldest_wanted);
 
     // Applied on every pass, not just for new rows: confirmation arrives about
     // a slot after the block, so a row recorded the moment it was proposed is
@@ -499,6 +510,52 @@ fn record_slots(devnet: &mut Devnet, head: u64, timeout: std::time::Duration) {
                 row.confirmed_at_slot = watcher.confirmed_at(row.slot);
             }
         }
+    }
+}
+
+/// The oldest epoch worth keeping a tally for, given the head.
+fn epoch_window_start(head: u64) -> u64 {
+    (head / dn_core::SLOTS_PER_EPOCH).saturating_sub(EPOCH_HISTORY - 1)
+}
+
+/// Tally epochs older than anything seen yet, oldest-ward, a few per pass.
+///
+/// A whole epoch at a time, inserted only once every slot in it has been
+/// counted. Filling one slot at a time would put a row on screen reading 5/5
+/// and then walk it back to 30/32 as the rest arrived, which is the same
+/// rewriting-its-own-history problem the tallies exist to avoid. An epoch that
+/// fails part way through is left out entirely and retried on the next pass,
+/// for the same reason a failed slot is left out of the forward walk.
+fn backfill_epochs(
+    epochs: &mut std::collections::BTreeMap<u64, EpochTally>,
+    url: &str,
+    head: u64,
+    timeout: std::time::Duration,
+) {
+    let oldest_wanted = epoch_window_start(head);
+
+    for _ in 0..BACKFILL_EPOCHS {
+        // The oldest tally is the cursor, so the walk needs no state of its
+        // own: it is always the epoch just before whatever is known.
+        let Some(&oldest) = epochs.keys().next() else {
+            return;
+        };
+        if oldest <= oldest_wanted {
+            return;
+        }
+        let epoch = oldest - 1;
+
+        let mut tally = EpochTally::default();
+        // Slot 0 is genesis and carries no proposal, as in the forward walk.
+        let first = (epoch * dn_core::SLOTS_PER_EPOCH).max(1);
+        for slot in first..(epoch + 1) * dn_core::SLOTS_PER_EPOCH {
+            let Ok(info) = crate::observe::slot_info(url, slot, timeout) else {
+                return;
+            };
+            tally.seen += 1;
+            tally.proposed += u32::from(info.proposed);
+        }
+        epochs.insert(epoch, tally);
     }
 }
 
@@ -613,5 +670,21 @@ mod tests {
             }
         }
         assert_eq!(names, ["lighthouse", "geth", "reth"]);
+    }
+
+    #[test]
+    fn the_epoch_window_is_a_full_history_behind_the_head() {
+        // Chosen from the head rather than from what has been observed: a
+        // dashboard opened on a chain that is hours old should fill in behind
+        // itself, not start from the sixty-four slots it happens to have.
+        let head = 426 * dn_core::SLOTS_PER_EPOCH + 10;
+        assert_eq!(epoch_window_start(head), 426 - (EPOCH_HISTORY - 1));
+    }
+
+    #[test]
+    fn a_young_chain_keeps_every_epoch_it_has() {
+        // Nothing to drop before epoch 0, and no underflow reaching for it.
+        assert_eq!(epoch_window_start(0), 0);
+        assert_eq!(epoch_window_start(3 * dn_core::SLOTS_PER_EPOCH), 0);
     }
 }

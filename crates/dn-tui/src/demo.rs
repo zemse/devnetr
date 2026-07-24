@@ -204,23 +204,35 @@ fn nodes() -> Vec<NodeSnapshot> {
     ]
 }
 
+/// As many epochs as the daemon keeps, so the demo fills a tall terminal the
+/// way a running devnet does rather than trailing off after a handful of rows.
+const EPOCH_HISTORY: u64 = 32;
+
 fn recent_epochs() -> Vec<EpochRow> {
-    let rows: [(u64, bool, bool, u32, u32); 5] = [
-        (36, false, false, 5, 32),
-        (35, false, true, 32, 32),
-        (34, false, true, 31, 32),
-        (33, true, true, 32, 32),
-        (32, true, true, 30, 32),
-    ];
-    rows.into_iter()
-        .map(|(epoch, finalized, justified, proposed, slots)| EpochRow {
-            epoch,
-            age_secs: (WALL_SLOT.saturating_sub(epoch * SLOTS_PER_EPOCH)) * SECONDS_PER_SLOT,
-            finalized,
-            justified,
-            proposed,
-            slots,
-            participation_bps: 9_800 + (epoch as u32 % 5) * 30,
+    let head = WALL_SLOT / SLOTS_PER_EPOCH;
+    let into = WALL_SLOT % SLOTS_PER_EPOCH;
+
+    (head.saturating_sub(EPOCH_HISTORY - 1)..=head)
+        .rev()
+        .map(|epoch| {
+            // The epoch in progress counts the slots it has had, not the 32 it
+            // will end with, which is what the daemon reports.
+            let slots = if epoch == head {
+                into as u32
+            } else {
+                SLOTS_PER_EPOCH as u32
+            };
+            // A miss every few epochs, so the table shows both states.
+            let missed = u32::from(epoch % 3 == 0).min(slots);
+            EpochRow {
+                epoch,
+                age_secs: (WALL_SLOT.saturating_sub(epoch * SLOTS_PER_EPOCH)) * SECONDS_PER_SLOT,
+                finalized: epoch + 3 <= head,
+                justified: epoch < head,
+                proposed: slots - missed,
+                slots,
+                participation_bps: 9_800 + (epoch as u32 % 5) * 30,
+            }
         })
         .collect()
 }

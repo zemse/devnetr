@@ -78,6 +78,9 @@
 
 ## Known gaps
 
+- **Neither history table scrolls.** The epochs table holds 32 epochs and the
+  slots table 64 slots, but both are drawn in whatever space the window leaves,
+  so an 80x24 terminal sees seven rows of each and no way to reach the rest.
 - **Container advertise address is `host.docker.internal`**, a hostname, and
   devp2p enode URLs want an IP. Mixed host/container devnets will not peer.
 - **`ProcessSnapshot` carries no exit code**, so a crashed process shows as
