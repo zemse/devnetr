@@ -1,89 +1,97 @@
-# devnetr (`dn`)
+# devnetr
 
-Run mainnet-Ethereum devnets directly from client binaries, so a locally
-compiled patched client can be dropped into a running network without building
-a container image first. The sibling of [`lean-manager`][lm] for the beacon
-chain rather than lean Ethereum.
+Run Ethereum devnets straight from local client binaries, so a patched client
+you just compiled can join a network without building a container image first.
+Sibling of [`lean-manager`][lm], for the beacon chain rather than lean Ethereum.
+
+![devnetr dashboard](assets/dashboard.png)
 
 [lm]: https://github.com/zemse/lean-manager
 
 ## Why
 
 Nothing else does this. Lighthouse's own `scripts/local_testnet/` shells out to
-Kurtosis and builds a Docker image first (~12 minutes before a single slot).
-`ethereum/local-testnet` is deprecated. Hive is container-only. Every existing
-path makes "test my patched reth against five other clients" an image-rebuild
-loop.
+Kurtosis and builds a Docker image first, roughly 12 minutes before a single
+slot. `ethereum/local-testnet` is deprecated, Hive is container only. Every
+existing path turns "test my patched reth against five other clients" into an
+image rebuild loop.
 
-## Status
+## Install
 
-Early. The parts that exist are the ones a devnet is planned from:
+```sh
+cargo install --path bin/devnetr
+devnetr doctor --fix        # installs the genesis toolchain into $DN_HOME/tools
+```
 
-- **13 client adapters** (7 EL, 6 CL) producing real argv, with the flag
-  dialects taken from `ethpandaops/ethereum-package`'s per-client launchers.
-- **Spec parsing and resolution**, including worktree client detection, per-side
-  flags, port allocation, chain config, and node planning.
-- **Supervision**: building clients from source, spawning and reaping
-  processes with per-process logs, peer discovery, and chain observation.
-
-Startup is two-phase by necessity. Bootnodes cannot be known in advance, since
-an enode embeds the node's public key, so devnetr brings up one node with no
-bootnodes, reads its enode and ENR back over `admin_nodeInfo` and
-`/eth/v1/node/identity`, then starts the rest pointing at it.
+Nothing starts until `doctor` is happy. Client builds are large, so check free
+disk first and point `CARGO_TARGET_DIR` elsewhere if the volume is tight.
 
 ## Usage
 
 ```sh
-dn clients                       # what devnetr knows and how it runs it
-dn doctor --fix                  # go install the genesis toolchain
-dn plan lighthouse:reth:2 prysm:geth --argv
+devnetr lighthouse:reth          # build, generate genesis, start, watch
+devnetr                          # open the dashboard on whatever is running
+devnetr ls                       # devnets the daemon is running
+devnetr stop / devnetr rm        # stop, or stop and delete the directory
+devnetr clients                  # what devnetr knows and how it runs it
+devnetr plan lighthouse:reth:2 prysm:geth --argv
 ```
 
 Spec tokens are `<consensus>:<execution>[:<count>]`. Consensus comes first,
 matching how the devnets name their own nodes (`lighthouse-nethermind-1`).
 
 ```sh
-dn plan lighthouse:reth                          # one node
-dn plan lighthouse:geth:2                        # two of them
-dn plan ../lighthouse-worktree:../geth-worktree:2  # worktrees, client detected
-dn plan "lighthouse[--target-peers 3]:reth[--full]"  # per-side flags
-dn plan nimbus-eth2:nethermind=docker://ethpandaops/nethermind:glamsterdam-devnet-7
+devnetr lighthouse:reth                                # one node
+devnetr lighthouse:geth:2                              # two of them
+devnetr ../lighthouse-worktree:../geth-worktree:2      # worktrees, client detected
+devnetr "lighthouse[--target-peers 3]:reth[--full]"    # per-side flags
 ```
 
-A path on either side is detected by inspecting the tree, so a worktree does
-not need to say which client it holds. An already-built tree runs its binary; an
-unbuilt one is built first.
+A path on either side is identified by inspecting the tree, so a worktree does
+not have to say which client it holds. An already built tree runs its binary, an
+unbuilt one gets built first. Flags in `[...]` are appended verbatim to that
+process's argv, and go to the beacon node rather than the validator client since
+those are separate CLIs. A trailing `:<n>` counts as a node count only when it is
+all digits, so image tags survive intact.
 
-Flags in `[...]` are appended verbatim to that process's argv. They go to the
-beacon node rather than the validator client, since those are different CLIs.
+## The daemon
 
-A trailing `:<n>` is only read as a count when it is all digits, so image tags
-survive intact.
+A devnet outlives the command that started it. `up` builds, writes genesis,
+hands the plan to a daemon and exits, and the daemon owns the client processes.
+Closing the dashboard or the terminal leaves the chain running.
 
-## Runtimes
+One daemon per `DN_HOME`, on a unix socket, started on demand:
 
-Per-client defaults follow the toolchain, and mix freely in one devnet:
+```sh
+devnetr daemon start | status | stop | restart
+```
 
-| runtime | clients |
-| --- | --- |
-| host binary | geth, reth, erigon, ethrex, lighthouse, prysm, grandine, lodestar |
-| docker image | besu, teku (JVM), nethermind (.NET), nimbus-eth1, nimbus-eth2 (Nim) |
+Every connection begins with a handshake. A protocol version mismatch refuses
+the connection, a build mismatch only warns, because refusing would mean a
+rebuild of devnetr locks you out of a devnet that is running fine. `devnetr
+version` and `devnetr daemon status` print both identities, which is the fastest
+way to spot a stale `~/.cargo/bin/devnetr` shadowing a fresh build.
 
-The moment any process in a node is containerised, that node binds `0.0.0.0`
-and advertises a routable address instead of loopback, because a container
-cannot reach the host's `127.0.0.1`.
+Since the daemon keeps its state in memory, `daemon restart` stops every devnet
+it owns.
+
+## Dashboard
+
+`devnetr tui` attaches to a running devnet, `--demo` renders the layout without
+one. Screens: a dora-style overview (chain, forks, recent epochs and slots), a
+node table, and a node detail view that tails that node's cl, el or vc log.
 
 ## Genesis
 
 Two modes:
 
-- **local** (default) — fresh chain, own validators, isolated.
-- **`--from-devnet glamsterdam-devnet-7`** — pull the published ethpandaops
-  bundle and reproduce a real devnet's exact chain config.
+- **local** (default), a fresh chain with its own validators, isolated.
+- **`--from-devnet glamsterdam-devnet-7`** on `plan`, which pulls the published
+  ethpandaops bundle and reproduces a real devnet's chain config exactly.
 
 `lcli new-testnet` was removed from lighthouse, so devnetr cannot lean on the
-lighthouse tree it already builds. Instead it uses the same three Go programs
-`ethpandaops/ethereum-genesis-generator` wraps — its Dockerfile is a `go
+lighthouse tree it already builds. It uses the same three Go programs that
+`ethpandaops/ethereum-genesis-generator` wraps. That image's Dockerfile is a `go
 install` of these plus a shell entrypoint, so devnetr installs them directly and
 skips the container:
 
@@ -93,18 +101,53 @@ skips the container:
 | `protolambda/eth2-val-tools` | validator keystores from a mnemonic |
 | `go-ethereum-hdwallet/geth-hdwallet` | prefunded EL accounts |
 
-`dn doctor --fix` installs them into `$DN_HOME/tools`.
+Gloas and Amsterdam activate at epoch 1 rather than genesis. A genesis with
+Amsterdam already active is one geth and erigon derive different hashes for, so
+the chain never starts.
+
+Bootnodes cannot be known ahead of time, since an enode embeds the node's public
+key. Startup is therefore two phase: one node comes up with no bootnodes, its
+enode and ENR are read back over `admin_nodeInfo` and `/eth/v1/node/identity`,
+then the rest start pointing at it.
+
+## Clients
+
+13 adapters, with the flag dialects taken from `ethpandaops/ethereum-package`'s
+per-client launchers.
+
+| runtime | clients |
+| --- | --- |
+| host binary | geth, reth, erigon, ethrex, lighthouse, prysm, grandine, lodestar |
+| container | besu, nethermind, teku, nimbus-eth1, nimbus-eth2 |
+
+The container runtime is **not implemented yet**, so the five clients in that row
+are rejected up front, before any build, even when their source tree is checked
+out. Once it lands, any node with a containerised process will bind `0.0.0.0`
+and advertise a routable address instead of loopback, because a container cannot
+reach the host's `127.0.0.1`.
 
 ## Layout
 
-State lives under `~/.devnetr` (override with `DN_HOME`), mirroring lean-manager's
-`LM_HOME`.
+State lives under `~/.devnetr`, override with `DN_HOME`:
+
+```
+tools/            genesis binaries, plus a pinned pnpm under node/
+run/              daemon.sock, daemon.log
+devnets/<name>/   genesis, config, keys, logs, per-node data dirs
+```
+
+One devnet is one deletable tree. Ports are laid out per node index from 30000
+in strides of 20, so two devnets cannot run at once.
+
+The source:
 
 ```
 crates/dn-core       types, spec grammar, port layout, chain config, contexts
 crates/dn-adapters   per-client detection, build commands, argv
 crates/dn-genesis    EL genesis rendering, JWT, toolchain bootstrap
-bin/dn               CLI
+crates/dn-daemon     supervision, bootnode discovery, chain observation
+crates/dn-tui        dashboard
+bin/devnetr          CLI
 ```
 
 ## Tests
@@ -113,7 +156,17 @@ bin/dn               CLI
 cargo test
 ```
 
-The adapter suite is the load-bearing part: it asserts every client wires its
-data dir, JWT secret, engine endpoint and p2p port, never emits an empty flag,
-never binds two listeners to one port, and drops validator keys on follower
-nodes.
+The adapter suite is the load-bearing part. It asserts that every client wires
+its data dir, JWT secret, engine endpoint and p2p port, never emits an empty
+flag, never binds two listeners to one port, and drops validator keys on
+follower nodes.
+
+## Known gaps
+
+- No container runtime, so five clients cannot start.
+- The daemon holds devnets in memory, so `daemon restart` stops all of them and
+  leaves the directories behind.
+- `kill -9` on the daemon orphans clients still holding their ports. A normal
+  `daemon stop` does not.
+
+`TASKS.md` holds the backlog.
