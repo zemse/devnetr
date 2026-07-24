@@ -277,12 +277,17 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "dn-adapters",
- "dn-core",
- "dn-daemon",
- "dn-genesis",
- "dn-tui",
+ "crossterm",
+ "hex",
  "libc",
+ "rand 0.8.7",
+ "ratatui",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "serde_yaml",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -294,66 +299,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "dn-adapters"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dn-core",
-]
-
-[[package]]
-name = "dn-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "dn-daemon"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dn-adapters",
- "dn-core",
- "dn-genesis",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "dn-genesis"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "dn-core",
- "hex",
- "rand 0.8.7",
- "reqwest",
- "serde",
- "serde_json",
- "serde_yaml",
-]
-
-[[package]]
-name = "dn-tui"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "crossterm",
- "dn-adapters",
- "dn-core",
- "dn-genesis",
- "ratatui",
- "serde",
- "serde_json",
 ]
 
 [[package]]

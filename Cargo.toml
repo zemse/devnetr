@@ -1,48 +1,49 @@
-[workspace]
-resolver = "2"
-members = [
-    "crates/dn-core",
-    "crates/dn-adapters",
-    "crates/dn-genesis",
-    "crates/dn-daemon",
-    "crates/dn-tui",
-    "bin/devnetr",
-]
-
-[workspace.package]
+[package]
+name = "devnetr"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
 authors = ["Soham Zemse <soham@zemse.in>"]
 repository = "https://github.com/zemse/devnetr"
+homepage = "https://github.com/zemse/devnetr"
+description = "Run Ethereum devnets from locally built client binaries, without rebuilding a container image"
+readme = "README.md"
+keywords = ["ethereum", "devnet", "testnet", "blockchain", "cli"]
+categories = ["command-line-utilities", "development-tools::testing"]
+include = [
+    "src/**/*.rs",
+    "build.rs",
+    "src/genesis/system_contracts.json",
+    "src/genesis/testdata/*",
+    "tests/**/*.rs",
+    "README.md",
+    "LICENSE",
+]
 
-[workspace.dependencies]
-dn-core = { path = "crates/dn-core" }
-dn-adapters = { path = "crates/dn-adapters" }
-dn-genesis = { path = "crates/dn-genesis" }
-dn-daemon = { path = "crates/dn-daemon" }
-dn-tui = { path = "crates/dn-tui" }
+[lib]
+name = "devnetr"
+path = "src/lib.rs"
 
+[[bin]]
+name = "devnetr"
+path = "src/main.rs"
+
+[dependencies]
 anyhow = "1"
-thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process", "fs", "sync", "signal"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # `wrap_help` is what makes clap read the real terminal width. Without it clap
 # assumes 100 columns, so a long option description overflows an 80-column
 # terminal and the soft-wrapped remainder lands at column 0, under a block whose
 # descriptions are aligned far to the right. It reads as broken indentation.
 clap = { version = "4", features = ["derive", "wrap_help"] }
 # Only for `kill` when stopping a daemon this build cannot handshake with.
-# Already in the tree transitively; declared so the call has a version of its
-# own rather than relying on whichever parent happens to pull it in.
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "blocking", "json"] }
 hex = "0.4"
 rand = "0.8"
 ratatui = "0.29"
 crossterm = "0.28"
-chrono = "0.4"

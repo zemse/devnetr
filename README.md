@@ -4,7 +4,7 @@ Run Ethereum devnets straight from local client binaries, so a patched client
 you just compiled can join a network without building a container image first.
 Sibling of [`lean-manager`][lm], for the beacon chain rather than lean Ethereum.
 
-![devnetr dashboard](assets/dashboard.png)
+![devnetr dashboard](https://raw.githubusercontent.com/zemse/devnetr/main/assets/dashboard.png)
 
 [lm]: https://github.com/zemse/lean-manager
 
@@ -19,7 +19,7 @@ image rebuild loop.
 ## Install
 
 ```sh
-cargo install --path bin/devnetr
+cargo install devnetr
 devnetr doctor --fix        # installs the genesis toolchain into $DN_HOME/tools
 ```
 
@@ -139,15 +139,15 @@ devnets/<name>/   genesis, config, keys, logs, per-node data dirs
 One devnet is one deletable tree. Ports are laid out per node index from 30000
 in strides of 20, so two devnets cannot run at once.
 
-The source:
+The source is one crate, one module per stage:
 
 ```
-crates/dn-core       types, spec grammar, port layout, chain config, contexts
-crates/dn-adapters   per-client detection, build commands, argv
-crates/dn-genesis    EL genesis rendering, JWT, toolchain bootstrap
-crates/dn-daemon     supervision, bootnode discovery, chain observation
-crates/dn-tui        dashboard
-bin/devnetr          CLI
+src/core       types, spec grammar, port layout, chain config, contexts
+src/adapters   per-client detection, build commands, argv
+src/genesis    EL genesis rendering, JWT, toolchain bootstrap
+src/daemon     supervision, bootnode discovery, chain observation
+src/tui        dashboard
+src/main.rs    CLI
 ```
 
 ## Tests
